@@ -99,6 +99,7 @@ struct AuthView {
     message_is_error: bool,
     user: Option<PublicUser>,
     session_token: Option<String>,
+    settings_open: bool,
     auth_task: Option<Task<()>>,
 }
 
@@ -119,6 +120,7 @@ impl AuthView {
             message_is_error: true,
             user: None,
             session_token: None,
+            settings_open: false,
             auth_task: None,
         }
     }
@@ -461,18 +463,19 @@ impl AuthView {
                             .rounded_xl(),
                     )
                     .child(div().h(px(1.)).w(px(36.)).bg(rgb(0x6247b6)))
-                    .children(["⌂", "◉", "+"].into_iter().map(|icon| {
-                        div()
+                    .children(["⌂", "⚙", "+"].into_iter().map(|icon| {
+                        let is_settings = icon == "⚙";
+                        Button::new(format!("nav-{icon}"))
+                            .text()
+                            .label(icon)
                             .w(px(42.))
                             .h(px(42.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(0x4d2fa7))
-                            .rounded_xl()
-                            .text_size(px(18.))
-                            .text_color(rgb(WHITE))
-                            .child(icon)
+                            .on_click(_cx.listener(move |view, _, _, cx| {
+                                if is_settings {
+                                    view.settings_open = true;
+                                    cx.notify();
+                                }
+                            }))
                     })),
             )
             .child(
@@ -584,6 +587,137 @@ impl AuthView {
                     ),
             )
     }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let user = self.user.as_ref();
+        let email = user.map(|u| u.email.clone()).unwrap_or_else(|| "member@vicinity.app".into());
+        let display_name = user.map(|u| u.display_name.clone()).unwrap_or_else(|| "Vicinity member".into());
+        let username = user.map(|u| u.username.clone()).unwrap_or_else(|| "member".into());
+        let status = user.map(|u| u.status_message.clone()).unwrap_or_default();
+
+        div()
+            .size_full()
+            .flex()
+            .bg(rgb(0xf7f5fb))
+            .child(
+                div()
+                    .w(px(78.))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .py(px(22.))
+                    .bg(rgb(PURPLE_DARK))
+                    .child(img(vicinity_mark()).w(px(42.)).h(px(42.)).object_fit(ObjectFit::Contain).rounded_xl())
+                    .child(div().h(px(1.)).w(px(36.)).bg(rgb(0x6247b6)))
+                    .child(
+                        Button::new("settings-home")
+                            .text()
+                            .label("⌂")
+                            .w(px(42.))
+                            .h(px(42.))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.settings_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(42.)).h(px(42.)).flex().items_center().justify_center().bg(rgb(0x4d2fa7)).rounded_xl().text_size(px(18.)).text_color(rgb(WHITE)).child("⚙")),
+            )
+            .child(
+                div()
+                    .w(px(210.))
+                    .h_full()
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .bg(rgb(0xf0ecf8))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Settings"))
+                    .child(div().mt_3().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child("ACCOUNT"))
+                    .children(["My Profile", "Security", "Notifications", "Privacy", "Appearance", "Voice & Audio"].into_iter().enumerate().map(|(index, label)| {
+                        div()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .text_color(rgb(if index == 0 { PURPLE } else { MUTED }))
+                            .bg(rgb(if index == 0 { 0xe5dcff } else { 0xf0ecf8 }))
+                            .child(label)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .p(px(30.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(div().text_size(px(25.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Account Settings"))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child("Manage your profile, security, and account preferences."))
+                    .child(
+                        div()
+                            .h(px(115.))
+                            .w_full()
+                            .rounded_xl()
+                            .bg(rgb(0x6d45d9))
+                            .child(div().p(px(20.)).text_color(rgb(WHITE)).text_size(px(19.)).font_weight(FontWeight::BOLD).child("Make Vicinity feel like you")),
+                    )
+                    .child(
+                        div()
+                            .p(px(20.))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded_xl()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Profile"))
+                            .child(div().flex().items_center().gap_3().child(img(vicinity_mark()).w(px(64.)).h(px(64.)).object_fit(ObjectFit::Contain).rounded_xl()).child(div().flex().flex_col().gap_1().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(display_name.clone())).child(div().text_sm().text_color(rgb(MUTED)).child(format!("@{username}")))))
+                            .child(div().flex().gap_3().children([format!("Display name  {display_name}"), format!("Username  @{username}")].into_iter().map(|value| div().flex_1().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(INK)).child(value))))
+                            .child(div().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(MUTED)).child(format!("Email  {email}")))
+                            .child(div().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(MUTED)).child(format!("Status message  {}", if status.is_empty() { "Add a status message" } else { &status }))),
+                    )
+                    .child(
+                        div()
+                            .p(px(20.))
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded_xl()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Password"))
+                            .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Keep your account secure with a strong password."))
+                            .child(Button::new("change-password").secondary().label("Change password").mt_3()),
+                    )
+                    .child(
+                        div()
+                            .p(px(20.))
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(0xf2d9de))
+                            .rounded_xl()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(RED)).child("Delete account"))
+                            .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Permanently remove your Vicinity account and data."))
+                            .child(Button::new("delete-account").text().label("Delete account").mt_3()),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(220.))
+                    .h_full()
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .bg(rgb(0xf0ecf8))
+                    .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child("ACCOUNT STATUS"))
+                    .child(div().p(px(16.)).bg(rgb(WHITE)).rounded_xl().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(display_name)).child(div().mt_1().text_sm().text_color(rgb(MUTED)).child(format!("@{username}"))))
+                    .child(div().p(px(16.)).bg(rgb(WHITE)).rounded_xl().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Current account")).child(div().mt_1().text_sm().text_color(rgb(GREEN)).child("Active")))
+                    .child(div().mt_auto().text_xs().text_color(rgb(MUTED)).child("Vicinity · Victus Cloud")),
+            )
+    }
 }
 
 const COUNTRIES: &[&str] = &[
@@ -593,7 +727,9 @@ const COUNTRIES: &[&str] = &[
 
 impl Render for AuthView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.user.is_some() {
+        if self.user.is_some() && self.settings_open {
+            self.render_settings(cx).into_any_element()
+        } else if self.user.is_some() {
             self.render_workspace(cx).into_any_element()
         } else {
             self.render_auth(cx).into_any_element()
