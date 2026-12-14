@@ -20,7 +20,7 @@ cargo run --no-default-features --bin server
 
 Set `DATABASE_URL`, `VICINITY_JWT_SECRET`, and `SERVER_PORT` first. Copy `.env.example` to `.env`, replace the placeholders, then run the server. The API binds to `0.0.0.0:${SERVER_PORT}` so it can run behind a public HTTPS reverse proxy or a Pterodactyl allocation. It provides health, PostgreSQL-backed signup/login, JWT sessions, text-channel listing, message history, message creation, and a WebSocket event stream.
 
-The desktop login form calls `/api/auth/signup` and `/api/auth/login` through the compiled-in HTTPS endpoint `https://api.victuscloud.com`. PostgreSQL credentials are never shipped in the EXE. Before releasing, point `api.victuscloud.com` to the deployed API server and terminate TLS at the reverse proxy. A different endpoint can be baked into a build with `VICINITY_API_URL=https://your-api-domain`.
+The desktop login form calls `/api/auth/signup` and `/api/auth/login` through the configured API endpoint. During temporary development it uses `http://paid5.victuscloud.com:25578`; HTTP does not encrypt credentials, so use it only for testing. Before release, set `VICINITY_API_URL` to an HTTPS domain and terminate TLS at a reverse proxy. PostgreSQL credentials are never shipped in the EXE.
 
 ## GitHub builds
 

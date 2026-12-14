@@ -14,11 +14,11 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
-// The EXE talks to the public HTTPS API. It never contains PostgreSQL
+// The EXE talks to the configured API endpoint. It never contains PostgreSQL
 // credentials and never connects directly to the database.
 const API_BASE_URL: &str = match option_env!("VICINITY_API_URL") {
     Some(value) => value,
-    None => "https://api.victuscloud.com",
+    None => "http://paid5.victuscloud.com:25578",
 };
 
 const PURPLE: u32 = 0x5b2acb;
@@ -557,7 +557,7 @@ fn request_auth(
     terms_accepted: bool,
 ) -> Result<AuthResponse, String> {
     let client = Client::builder()
-        .https_only(true)
+        .https_only(API_BASE_URL.starts_with("https://"))
         .build()
         .map_err(|error| format!("Could not initialize secure networking: {error}"))?;
     let response = match mode {
