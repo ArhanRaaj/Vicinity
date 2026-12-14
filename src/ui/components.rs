@@ -421,13 +421,19 @@ pub fn stat_row(label: &str, value: &str, value_color: u32, p: Palette) -> Div {
         )
 }
 
-pub fn hex_ring_canvas(size: f32, stroke_color: u32, fill_color: u32, stroke_w: f32) -> impl IntoElement {
+pub fn hex_ring_canvas(
+    box_size: f32,
+    ring_diameter: f32,
+    stroke_color: u32,
+    fill_color: u32,
+    stroke_w: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let cx = bounds.origin.x + bounds.size.width * 0.5;
             let cy = bounds.origin.y + bounds.size.height * 0.5;
-            let r = (size * 0.5) - stroke_w;
+            let r = (ring_diameter * 0.5) - stroke_w;
             let mut fill = PathBuilder::fill();
             let mut stroke = PathBuilder::stroke(px(stroke_w));
             for i in 0..6 {
@@ -451,10 +457,11 @@ pub fn hex_ring_canvas(size: f32, stroke_color: u32, fill_color: u32, stroke_w: 
             }
         },
     )
-    .w(px(size))
-    .h(px(size))
+    .w(px(box_size))
+    .h(px(box_size))
     .absolute()
-    .inset_0()
+    .left_0()
+    .top_0()
 }
 
 pub fn hex_looper_canvas(size: f32) -> impl IntoElement {
@@ -508,7 +515,8 @@ pub fn hex_looper_canvas(size: f32) -> impl IntoElement {
     .w(px(size))
     .h(px(size))
     .absolute()
-    .inset_0()
+    .left_0()
+    .top_0()
 }
 
 pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
@@ -523,9 +531,9 @@ pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
         .justify_center()
         .when(show_looper, |el| el.child(hex_looper_canvas(outer)))
         .when(!show_looper, |el| {
-            el.child(hex_ring_canvas(outer, 0x4f68b8, 0x242646, 1.2))
+            el.child(hex_ring_canvas(outer, outer, 0x4f68b8, 0x242646, 1.2))
         })
-        .child(hex_ring_canvas(size + 6., p.accent_primary, 0x1d1e38, 1.8))
+        .child(hex_ring_canvas(outer, size + 12., p.accent_primary, 0x1d1e38, 1.8))
         .child(
             img(image)
                 .w(px(size))

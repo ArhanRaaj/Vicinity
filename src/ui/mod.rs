@@ -49,7 +49,7 @@ pub fn embedded_svg(bytes: &'static [u8]) -> Arc<Image> {
 
 pub fn figma_logo_top() -> Arc<Image> {
     static IMG: OnceLock<Arc<Image>> = OnceLock::new();
-    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/logo-top.png")))
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/logo-top.svg")))
         .clone()
 }
 
