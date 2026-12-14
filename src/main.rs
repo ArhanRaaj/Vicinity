@@ -73,10 +73,18 @@ struct PublicUser {
     id: String,
     email: String,
     country: String,
+    #[serde(default)]
     display_name: String,
+    #[serde(default)]
     username: String,
+    #[serde(default)]
     status_message: String,
+    #[serde(default = "default_presence")]
     presence: String,
+}
+
+fn default_presence() -> String {
+    "online".into()
 }
 
 #[derive(Clone, Deserialize)]
