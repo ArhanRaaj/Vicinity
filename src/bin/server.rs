@@ -87,6 +87,10 @@ struct PublicUser {
     id: Uuid,
     email: String,
     country: String,
+    display_name: String,
+    username: String,
+    status_message: String,
+    presence: String,
 }
 
 #[derive(FromRow)]
@@ -95,6 +99,10 @@ struct UserRow {
     email: String,
     password_hash: String,
     country: String,
+    display_name: String,
+    username: String,
+    status_message: String,
+    presence: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,7 +173,17 @@ async fn main() {
 }
 
 async fn initialize_database(db: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query("CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, country TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())").execute(db).await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, country TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '', status_message TEXT NOT NULL DEFAULT '', presence TEXT NOT NULL DEFAULT 'online', profile_picture_url TEXT NOT NULL DEFAULT '', banner_url TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())").execute(db).await?;
+    for statement in [
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_message TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS presence TEXT NOT NULL DEFAULT 'online'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_picture_url TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_url TEXT NOT NULL DEFAULT ''",
+    ] {
+        sqlx::query(statement).execute(db).await?;
+    }
     Ok(())
 }
 
@@ -202,14 +220,22 @@ async fn signup(
         email: email.clone(),
         password_hash: hash,
         country: input.country.trim().to_owned(),
+        display_name: email.split('@').next().unwrap_or("Vicinity member").to_owned(),
+        username: email.split('@').next().unwrap_or("member").to_owned(),
+        status_message: String::new(),
+        presence: "online".into(),
     };
     let result = sqlx::query(
-        "INSERT INTO users (id, email, password_hash, country) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO users (id, email, password_hash, country, display_name, username, status_message, presence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(user.id)
     .bind(&user.email)
     .bind(&user.password_hash)
     .bind(&user.country)
+    .bind(&user.display_name)
+    .bind(&user.username)
+    .bind(&user.status_message)
+    .bind(&user.presence)
     .execute(&state.db)
     .await;
     if let Err(error) = result {
@@ -233,7 +259,7 @@ async fn login(
 ) -> Result<Json<AuthResponse>, (StatusCode, String)> {
     let email = input.email.trim().to_lowercase();
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country FROM users WHERE email = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence FROM users WHERE email = $1",
     )
     .bind(&email)
     .fetch_optional(&state.db)
@@ -264,7 +290,7 @@ async fn me(
     .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token".into()))?
     .claims;
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country FROM users WHERE id = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence FROM users WHERE id = $1",
     )
     .bind(Uuid::parse_str(&claims.sub).map_err(internal_error)?)
     .fetch_optional(&state.db)
@@ -275,6 +301,10 @@ async fn me(
         id: user.id,
         email: user.email,
         country: user.country,
+        display_name: user.display_name,
+        username: user.username,
+        status_message: user.status_message,
+        presence: user.presence,
     }))
 }
 
@@ -300,6 +330,10 @@ fn auth_response(user: &UserRow, secret: &str) -> Result<AuthResponse, (StatusCo
             id: user.id,
             email: user.email.clone(),
             country: user.country.clone(),
+            display_name: user.display_name.clone(),
+            username: user.username.clone(),
+            status_message: user.status_message.clone(),
+            presence: user.presence.clone(),
         },
     })
 }

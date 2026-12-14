@@ -70,8 +70,13 @@ struct LoginPayload {
 
 #[derive(Clone, Deserialize)]
 struct PublicUser {
+    id: String,
     email: String,
     country: String,
+    display_name: String,
+    username: String,
+    status_message: String,
+    presence: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -86,7 +91,8 @@ struct AuthView {
     email: Entity<InputState>,
     password: Entity<InputState>,
     confirm_password: Entity<InputState>,
-    country: Entity<InputState>,
+    country: String,
+    country_index: usize,
     terms_accepted: bool,
     busy: bool,
     message: String,
@@ -105,7 +111,8 @@ impl AuthView {
             password: cx.new(|cx| InputState::new(window, cx).placeholder("At least 8 characters")),
             confirm_password: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Repeat your password")),
-            country: cx.new(|cx| InputState::new(window, cx).placeholder("India")),
+            country: COUNTRIES[0].to_owned(),
+            country_index: 0,
             terms_accepted: false,
             busy: false,
             message: String::new(),
@@ -156,6 +163,12 @@ impl AuthView {
         cx.notify();
     }
 
+    fn select_next_country(&mut self, cx: &mut Context<Self>) {
+        self.country_index = (self.country_index + 1) % COUNTRIES.len();
+        self.country = COUNTRIES[self.country_index].to_owned();
+        cx.notify();
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -170,7 +183,7 @@ impl AuthView {
             .to_lowercase();
         let password = self.password.read(cx).value().to_string();
         let confirm_password = self.confirm_password.read(cx).value().to_string();
-        let country = self.country.read(cx).value().to_string().trim().to_owned();
+        let country = self.country.trim().to_owned();
 
         if !email.contains('@') || !email.contains('.') {
             self.set_message("Enter a valid email address.", true, cx);
@@ -346,7 +359,21 @@ impl AuthView {
                                 None
                             })
                             .children(if is_signup {
-                                Some(Self::field(self.copy.text("auth-country"), &self.country, false))
+                                Some(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().text_sm().text_color(rgb(INK)).child(self.copy.text("auth-country")))
+                                        .child(
+                                            Button::new("country-select")
+                                                .text()
+                                                .label(format!("{}  ▾", COUNTRIES[self.country_index]))
+                                                .w_full()
+                                                .h(px(48.))
+                                                .on_click(cx.listener(|view, _, _, cx| view.select_next_country(cx))),
+                                        ),
+                                )
                             } else {
                                 None
                             })
@@ -402,6 +429,15 @@ impl AuthView {
         let country = user
             .map(|user| user.country.clone())
             .unwrap_or_else(|| "Unknown".into());
+        let display_name = user
+            .map(|user| user.display_name.clone())
+            .unwrap_or_else(|| "Vicinity member".into());
+        let username = user
+            .map(|user| user.username.clone())
+            .unwrap_or_else(|| "member".into());
+        let presence = user
+            .map(|user| user.presence.clone())
+            .unwrap_or_else(|| "online".into());
 
         div()
             .size_full()
@@ -491,13 +527,13 @@ impl AuthView {
                                     .text_sm()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(INK))
-                                    .child(email),
+                                    .child(display_name.clone()),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(MUTED))
-                                    .child(format!("Online · {country}")),
+                                    .child(format!("@{username} · {presence} · {country}")),
                             ),
                     ),
             )
@@ -532,12 +568,28 @@ impl AuthView {
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(INK))
-                                    .child("Your community starts here"),
+                                    .child(format!("Your community starts here · {email}")),
                             ),
+                    )
+                    .child(
+                        div()
+                            .p(px(24.))
+                            .bg(rgb(0xfaf8ff))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded_xl()
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Profile"))
+                            .child(div().mt_2().text_color(rgb(MUTED)).child(format!("Display name: {display_name}  ·  Username: @{username}")))
+                            .child(div().mt_1().text_color(rgb(MUTED)).child(format!("Status: {}  ·  Presence: {presence}", user.map(|u| u.status_message.clone()).unwrap_or_default()))),
                     ),
             )
     }
 }
+
+const COUNTRIES: &[&str] = &[
+    "India", "United States", "United Kingdom", "Canada", "Australia", "Germany",
+    "France", "Singapore", "United Arab Emirates", "Japan", "Brazil", "Other",
+];
 
 impl Render for AuthView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
