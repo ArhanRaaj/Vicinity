@@ -51,6 +51,7 @@ jobs:
         with:
           packages: >-
             platform-tools
+            platforms;android-30
             platforms;android-35
             build-tools;35.0.0
             ndk;27.2.12479018
