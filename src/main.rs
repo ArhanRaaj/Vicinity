@@ -580,18 +580,32 @@ fn request_auth(
     let status = response.status();
     let body = response.text().unwrap_or_default();
     if !status.is_success() {
-        return Err(serde_json::from_str::<serde_json::Value>(&body)
+        let server_message = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|json| {
                 json.get("error")
                     .and_then(|value| value.as_str())
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| "Authentication failed. Please try again.".into()));
+            .or_else(|| {
+                let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!text.is_empty()).then(|| text.chars().take(240).collect::<String>())
+            });
+
+        return Err(server_message.unwrap_or_else(|| {
+            format!(
+                "Vicinity API returned HTTP {} with no error details.",
+                status.as_u16()
+            )
+        }));
     }
 
-    serde_json::from_str::<AuthResponse>(&body)
-        .map_err(|_| "Vicinity returned an invalid authentication response.".into())
+    serde_json::from_str::<AuthResponse>(&body).map_err(|_| {
+        format!(
+            "Vicinity API returned an invalid response (HTTP {}).",
+            status.as_u16()
+        )
+    })
 }
 
 fn main() {
