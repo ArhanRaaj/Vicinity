@@ -34,4 +34,6 @@ The interface follows the supplied Victus Cloud guidance: white and pale lavende
 
 The login and signup screens are real GPUI controls with client-side validation, password masking, Fluent-backed English copy, and asynchronous HTTPS requests to the API. The API hashes passwords with Argon2, stores accounts in PostgreSQL, and returns JWT sessions.
 
+The supplied Vicinity auth artwork is embedded into the desktop EXE for the login and signup background, together with the updated circular Vicinity mark.
+
 Next desktop milestones are authenticated channel loading, persistent messages, permissions, uploads, notifications, voice, moderation, token persistence, and a signed installer.

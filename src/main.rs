@@ -12,6 +12,7 @@ use gpui_kit::*;
 use i18n::I18n;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, OnceLock};
 
 // The EXE talks to the public HTTPS API. It never contains PostgreSQL
 // credentials and never connects directly to the database.
@@ -29,6 +30,23 @@ const LINE: u32 = 0xe9e3f2;
 const WHITE: u32 = 0xffffff;
 const GREEN: u32 = 0x228b69;
 const RED: u32 = 0xb14355;
+
+fn embedded_png(bytes: &'static [u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+}
+
+fn vicinity_mark() -> Arc<Image> {
+    static MARK: OnceLock<Arc<Image>> = OnceLock::new();
+    MARK.get_or_init(|| embedded_png(include_bytes!("../assets/vicinity-new-mark.png")))
+        .clone()
+}
+
+fn auth_background() -> Arc<Image> {
+    static BACKGROUND: OnceLock<Arc<Image>> = OnceLock::new();
+    BACKGROUND
+        .get_or_init(|| embedded_png(include_bytes!("../assets/vicinity-auth-background.png")))
+        .clone()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AuthMode {
@@ -241,7 +259,16 @@ impl AuthView {
         div()
             .size_full()
             .flex()
+            .relative()
             .bg(rgb(LAVENDER))
+            .child(
+                img(auth_background())
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Cover),
+            )
             .child(
                 div()
                     .w(px(390.))
@@ -258,17 +285,11 @@ impl AuthView {
                             .items_center()
                             .gap_3()
                             .child(
-                                div()
-                                    .w(px(52.))
-                                    .h(px(52.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(rgb(WHITE))
-                                    .rounded_xl()
-                                    .text_size(px(28.))
-                                    .text_color(rgb(PURPLE))
-                                    .child("V"),
+                                img(vicinity_mark())
+                                    .w(px(58.))
+                                    .h(px(58.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .rounded_xl(),
                             )
                             .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child("Vicinity")),
                     )
@@ -397,17 +418,11 @@ impl AuthView {
                     .py(px(22.))
                     .bg(rgb(PURPLE_DARK))
                     .child(
-                        div()
+                        img(vicinity_mark())
                             .w(px(42.))
                             .h(px(42.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(WHITE))
-                            .rounded_xl()
-                            .text_size(px(22.))
-                            .text_color(rgb(PURPLE))
-                            .child("V"),
+                            .object_fit(ObjectFit::Contain)
+                            .rounded_xl(),
                     )
                     .child(div().h(px(1.)).w(px(36.)).bg(rgb(0x6247b6)))
                     .children(["⌂", "◉", "+"].into_iter().map(|icon| {
