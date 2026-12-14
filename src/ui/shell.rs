@@ -1,4 +1,4 @@
-use crate::ui::components::{audio_waveform, hex_avatar, stat_row, svg_icon};
+use crate::ui::components::{audio_waveform, hex_avatar, stat_row, svg_icon, traffic_lights};
 use crate::ui::theme::Palette;
 use crate::ui::{
     AuthView, SettingsTab, SpaceRailItem, figma_explore, figma_logo_add, figma_logo_top,
@@ -39,10 +39,10 @@ impl AuthView {
 
                 let x_seam = x0 + w - px(1.);
                 let x_edge = x0 + px(11.);
-                let top_start = y0 + px(14.);
-                let pocket_top = y0 + px(108.);
-                let pocket_bot = y0 + px(398.);
-                let bot_end = y0 + px(492.);
+                let top_start = y0 + px(36.);
+                let pocket_top = y0 + px(124.);
+                let pocket_bot = y0 + px(414.);
+                let bot_end = y0 + px(508.);
 
                 let mut fill = PathBuilder::fill();
                 fill.move_to(point(x_seam, y0));
@@ -146,7 +146,7 @@ impl AuthView {
             ))
             .when_some(active_idx, |el, idx| {
                 // Soft purple-cyan glow painted BEHIND the translucent dark pocket just like Figma
-                let orb_top = 116. + idx * 62.;
+                let orb_top = 132. + idx * 62.;
                 el.child(
                     img(figma_selected_effects())
                         .w(px(72.))
@@ -164,10 +164,17 @@ impl AuthView {
                     .relative()
                     .child(
                         div()
+                            .absolute()
+                            .left(px(12.))
+                            .top(px(12.))
+                            .child(traffic_lights()),
+                    )
+                    .child(
+                        div()
                             .id("rail-brand")
                             .absolute()
                             .left(px(19.))
-                            .top(px(14.))
+                            .top(px(32.))
                             .w(px(38.))
                             .h(px(44.))
                             .flex()
@@ -190,7 +197,7 @@ impl AuthView {
                     .child(
                         div()
                             .absolute()
-                            .top(px(116.))
+                            .top(px(132.))
                             .left_0()
                             .w_full()
                             .flex()
@@ -286,6 +293,7 @@ impl AuthView {
             .bg(rgba(0x2c2f4880))
             .child(
                 div()
+                    .id("sidebar-drag-header")
                     .h(px(44.))
                     .px(px(16.))
                     .flex()
@@ -293,6 +301,7 @@ impl AuthView {
                     .justify_between()
                     .border_b_1()
                     .border_color(rgba(0xffffff1a))
+                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .text_size(p.fs(16.))
@@ -468,6 +477,13 @@ impl AuthView {
                     .px(px(20.))
                     .child(
                         div()
+                            .id("top-drag-left")
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(
+                        div()
                             .w(px(380.))
                             .max_w_full()
                             .h(px(26.))
@@ -492,6 +508,13 @@ impl AuthView {
                                             .w_full(),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("top-drag-right")
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
                     ),
             )
             .child(

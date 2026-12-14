@@ -1,4 +1,4 @@
-use crate::ui::components::{labeled_input, primary_btn, secondary_btn};
+use crate::ui::components::{labeled_input, primary_btn, secondary_btn, traffic_lights};
 use crate::ui::{API_BASE_URL, AuthMode, AuthView, COUNTRIES, auth_background, vicinity_mark};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::*;
@@ -46,6 +46,16 @@ impl AuthView {
             )
             .child(
                 div()
+                    .id("auth-drag-strip")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(36.))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
                     .w(px(390.))
                     .h_full()
                     .p(px(42.))
@@ -63,20 +73,27 @@ impl AuthView {
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                img(vicinity_mark())
-                                    .w(px(54.))
-                                    .h(px(54.))
-                                    .object_fit(ObjectFit::Contain)
-                                    .rounded_xl(),
-                            )
+                            .flex_col()
+                            .gap(px(18.))
+                            .child(traffic_lights())
                             .child(
                                 div()
-                                    .text_size(px(28.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Vicinity"),
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        img(vicinity_mark())
+                                            .w(px(54.))
+                                            .h(px(54.))
+                                            .object_fit(ObjectFit::Contain)
+                                            .rounded_xl(),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(28.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Vicinity"),
+                                    ),
                             ),
                     )
                     .child(

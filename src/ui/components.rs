@@ -9,6 +9,42 @@ use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::sync::Arc;
 
+pub fn traffic_lights() -> Div {
+    let dot = |id: &'static str, fill: u32, border: u32, area: WindowControlArea| {
+        div()
+            .id(id)
+            .w(px(12.))
+            .h(px(12.))
+            .rounded_full()
+            .bg(rgb(fill))
+            .border_1()
+            .border_color(rgb(border))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .when(cfg!(target_os = "windows"), move |el| {
+                el.window_control_area(area)
+            })
+            .when(!cfg!(target_os = "windows"), move |el| {
+                el.on_click(move |_, window, _| match area {
+                    WindowControlArea::Close => window.remove_window(),
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    _ => {}
+                })
+            })
+    };
+
+    div()
+        .w(px(52.))
+        .h(px(12.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(dot("win-close", 0xff5f56, 0xe0443e, WindowControlArea::Close))
+        .child(dot("win-min", 0xffbd2e, 0xdea123, WindowControlArea::Min))
+        .child(dot("win-max", 0x27c93f, 0x1aab29, WindowControlArea::Max))
+}
+
 pub fn svg_icon(name: IconName, size: f32, color: u32) -> impl IntoElement {
     Icon::new(name)
         .w(px(size))

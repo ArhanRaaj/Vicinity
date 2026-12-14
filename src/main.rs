@@ -879,7 +879,15 @@ fn main() {
         init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         let _ = ThemePreference::Dark;
-        open_window(WindowOptions::default(), cx, |window, cx| {
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Vicinity".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            ..WindowOptions::default()
+        };
+        open_window(options, cx, |window, cx| {
             cx.new(|cx| AuthView::new(window, cx))
         })
         .detach_and_log_err(cx);
