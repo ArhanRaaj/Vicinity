@@ -93,6 +93,7 @@ struct PublicUser {
     presence: String,
     phone: String,
     about_me: String,
+    banner_url: String,
 }
 
 #[derive(FromRow)]
@@ -107,6 +108,7 @@ struct UserRow {
     presence: String,
     phone: String,
     about_me: String,
+    banner_url: String,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +117,7 @@ struct UpdateProfileRequest {
     username: String,
     phone: String,
     about_me: String,
+    banner_url: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -241,6 +244,7 @@ async fn signup(
         presence: "online".into(),
         phone: String::new(),
         about_me: String::new(),
+        banner_url: String::new(),
     };
     let result = sqlx::query(
         "INSERT INTO users (id, email, password_hash, country, display_name, username, status_message, presence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -276,7 +280,7 @@ async fn login(
 ) -> Result<Json<AuthResponse>, (StatusCode, String)> {
     let email = input.email.trim().to_lowercase();
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE email = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me, banner_url FROM users WHERE email = $1",
     )
     .bind(&email)
     .fetch_optional(&state.db)
@@ -307,7 +311,7 @@ async fn me(
     .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token".into()))?
     .claims;
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE id = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me, banner_url FROM users WHERE id = $1",
     )
     .bind(Uuid::parse_str(&claims.sub).map_err(internal_error)?)
     .fetch_optional(&state.db)
@@ -324,6 +328,7 @@ async fn me(
         presence: user.presence,
         phone: user.phone,
         about_me: user.about_me,
+        banner_url: user.banner_url,
     }))
 }
 
@@ -350,17 +355,18 @@ async fn update_profile(
     if display_name.is_empty() || username.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Display name and username are required".into()));
     }
-    sqlx::query("UPDATE users SET display_name = $1, username = $2, phone = $3, about_me = $4 WHERE id = $5")
+    sqlx::query("UPDATE users SET display_name = $1, username = $2, phone = $3, about_me = $4, banner_url = $5 WHERE id = $6")
         .bind(display_name)
         .bind(username)
         .bind(input.phone.trim())
         .bind(input.about_me.trim())
+        .bind(input.banner_url.trim())
         .bind(user_id)
         .execute(&state.db)
         .await
         .map_err(internal_error)?;
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE id = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me, banner_url FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_one(&state.db)
@@ -376,6 +382,7 @@ async fn update_profile(
         presence: user.presence,
         phone: user.phone,
         about_me: user.about_me,
+        banner_url: user.banner_url,
     }))
 }
 
@@ -407,6 +414,7 @@ fn auth_response(user: &UserRow, secret: &str) -> Result<AuthResponse, (StatusCo
             presence: user.presence.clone(),
             phone: user.phone.clone(),
             about_me: user.about_me.clone(),
+            banner_url: user.banner_url.clone(),
         },
     })
 }

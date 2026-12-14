@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   desktop-windows:
@@ -24,6 +24,7 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
           VICINITY_API_URL: http://paid5.victuscloud.com:25578
+          VICINITY_BUILD_ID: v0.1.${{ github.run_number }}
         run: cargo build --release --no-default-features --features desktop --bin vicinity
       - name: Package desktop app
         shell: pwsh
@@ -37,3 +38,12 @@ jobs:
         with:
           name: vicinity-windows
           path: dist/Vicinity-Windows.zip
+      - name: Publish desktop release
+        uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: Vicinity Desktop v0.1.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: dist/Vicinity-Windows.zip

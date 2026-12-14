@@ -13,6 +13,13 @@ use i18n::I18n;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+use std::{env, fs, process::Command, thread};
+
+const UPDATE_REPOSITORY: &str = "ArhanRaaj/Vicinity";
+const BUILD_ID: &str = match option_env!("VICINITY_BUILD_ID") {
+    Some(value) => value,
+    None => "dev",
+};
 
 // The EXE talks to the configured API endpoint. It never contains PostgreSQL
 // credentials and never connects directly to the database.
@@ -74,6 +81,7 @@ struct ProfilePayload {
     username: String,
     phone: String,
     about_me: String,
+    banner_url: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -93,10 +101,85 @@ struct PublicUser {
     phone: String,
     #[serde(default)]
     about_me: String,
+    #[serde(default)]
+    banner_url: String,
 }
 
 fn default_presence() -> String {
     "online".into()
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+fn start_update_check() {
+    if BUILD_ID == "dev" || !cfg!(target_os = "windows") {
+        return;
+    }
+    thread::spawn(|| {
+        let client = match Client::builder().https_only(true).user_agent("Vicinity-Updater").build() {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+        let release = match client
+            .get(format!("https://api.github.com/repos/{UPDATE_REPOSITORY}/releases/latest"))
+            .send()
+            .ok()
+            .and_then(|response| response.error_for_status().ok())
+            .and_then(|response| response.json::<GithubRelease>().ok())
+        {
+            Some(release) => release,
+            None => return,
+        };
+        if release.tag_name == BUILD_ID {
+            return;
+        }
+        let Some(asset) = release.assets.iter().find(|asset| asset.name == "Vicinity-Windows.zip") else {
+            return;
+        };
+        let archive = env::temp_dir().join(format!("vicinity-update-{}.zip", release.tag_name));
+        let bytes = match client
+            .get(&asset.browser_download_url)
+            .send()
+            .ok()
+            .and_then(|response| response.error_for_status().ok())
+            .and_then(|response| response.bytes().ok())
+        {
+            Some(bytes) => bytes,
+            None => return,
+        };
+        if fs::write(&archive, bytes).is_err() {
+            return;
+        }
+        let Ok(executable) = env::current_exe() else { return; };
+        let Some(_install_dir) = executable.parent() else { return; };
+        let unpack_dir = env::temp_dir().join(format!("vicinity-update-{}-unpacked", release.tag_name));
+        let quote = |value: &std::path::Path| format!("'{}'", value.display().to_string().replace('\'', "''"));
+        let script = format!(
+            "$pid = {}; while (Get-Process -Id $pid -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 500 }}; Expand-Archive -LiteralPath {} -DestinationPath {} -Force; Copy-Item -LiteralPath {} -Destination {} -Force; Remove-Item -LiteralPath {} -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue; Start-Process -FilePath {}",
+            std::process::id(),
+            quote(&archive),
+            quote(&unpack_dir),
+            quote(&unpack_dir.join("Vicinity.exe")),
+            quote(&executable),
+            quote(&archive),
+            quote(&unpack_dir),
+            quote(&executable),
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .spawn();
+        std::process::exit(0);
+    });
 }
 
 #[derive(Clone, Deserialize)]
@@ -117,6 +200,7 @@ struct AuthView {
     username: Entity<InputState>,
     phone: Entity<InputState>,
     about_me: Entity<InputState>,
+    banner_url: Entity<InputState>,
     terms_accepted: bool,
     busy: bool,
     message: String,
@@ -142,6 +226,7 @@ impl AuthView {
             username: cx.new(|cx| InputState::new(window, cx).default_value("member")),
             phone: cx.new(|cx| InputState::new(window, cx).placeholder("Add a phone number")),
             about_me: cx.new(|cx| InputState::new(window, cx).placeholder("Tell people about yourself")),
+            banner_url: cx.new(|cx| InputState::new(window, cx).placeholder("Paste a banner image URL")),
             terms_accepted: false,
             busy: false,
             message: String::new(),
@@ -225,13 +310,14 @@ impl AuthView {
         let username = self.username.read(cx).value().to_string().trim().to_owned();
         let phone = self.phone.read(cx).value().to_string().trim().to_owned();
         let about_me = self.about_me.read(cx).value().to_string().trim().to_owned();
+        let banner_url = self.banner_url.read(cx).value().to_string().trim().to_owned();
         self.busy = true;
         self.message = "Saving your profile…".into();
         self.message_is_error = false;
         cx.notify();
         self.auth_task = Some(cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move {
-                request_profile(&token, display_name, username, phone, about_me)
+                request_profile(&token, display_name, username, phone, about_me, banner_url)
             }).await;
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
@@ -735,7 +821,8 @@ impl AuthView {
                             .w_full()
                             .rounded_xl()
                             .bg(rgb(0x1dbee0))
-                            .child(div().p(px(20.)).text_color(rgb(WHITE)).text_size(px(19.)).font_weight(FontWeight::BOLD).child("Make Vicinity feel like you")),
+                            .child(div().p(px(20.)).text_color(rgb(WHITE)).text_size(px(19.)).font_weight(FontWeight::BOLD).child("Make Vicinity feel like you"))
+                            .child(Button::new("edit-banner").secondary().label("Edit banner").on_click(cx.listener(|view, _, _, cx| { view.message = "Enter a banner image URL below, then save changes.".into(); view.message_is_error = false; cx.notify(); }))),
                     )
                     .child(
                         div()
@@ -751,6 +838,7 @@ impl AuthView {
                             .child(div().flex().gap_3().children([Self::settings_field("Display name", &self.display_name), Self::settings_field("Username", &self.username)]))
                             .child(div().flex().gap_3().children([Self::settings_field("Email", &self.email), Self::settings_field("Phone", &self.phone)]))
                             .child(Self::settings_field("About me", &self.about_me))
+                            .child(Self::settings_field("Banner image URL", &self.banner_url))
                             .child(Button::new("save-profile").primary().label(if self.busy { "Saving…" } else { "Save changes" }).on_click(cx.listener(|view, _, _, cx| view.save_profile(cx)))),
                     )
                     .child(
@@ -879,6 +967,7 @@ fn request_profile(
     username: String,
     phone: String,
     about_me: String,
+    banner_url: String,
 ) -> Result<PublicUser, String> {
     let client = Client::builder()
         .https_only(API_BASE_URL.starts_with("https://"))
@@ -887,7 +976,7 @@ fn request_profile(
     let response = client
         .put(format!("{API_BASE_URL}/api/auth/me/profile"))
         .bearer_auth(token)
-        .json(&ProfilePayload { display_name, username, phone, about_me })
+        .json(&ProfilePayload { display_name, username, phone, about_me, banner_url })
         .send()
         .map_err(|error| format!("Could not reach Vicinity: {error}"))?;
     let status = response.status();
@@ -903,6 +992,7 @@ fn request_profile(
 }
 
 fn main() {
+    start_update_check();
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
         open_window(WindowOptions::default(), cx, |window, cx| {
