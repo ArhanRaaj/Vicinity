@@ -91,6 +91,8 @@ struct PublicUser {
     username: String,
     status_message: String,
     presence: String,
+    phone: String,
+    about_me: String,
 }
 
 #[derive(FromRow)]
@@ -103,6 +105,16 @@ struct UserRow {
     username: String,
     status_message: String,
     presence: String,
+    phone: String,
+    about_me: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateProfileRequest {
+    display_name: String,
+    username: String,
+    phone: String,
+    about_me: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,6 +163,7 @@ async fn main() {
         .route("/api/auth/signup", axum::routing::post(signup))
         .route("/api/auth/login", axum::routing::post(login))
         .route("/api/auth/me", get(me))
+        .route("/api/auth/me/profile", axum::routing::put(update_profile))
         .route("/api/channels", get(list_channels))
         .route(
             "/api/channels/:channel_id/messages",
@@ -173,12 +186,14 @@ async fn main() {
 }
 
 async fn initialize_database(db: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query("CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, country TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '', status_message TEXT NOT NULL DEFAULT '', presence TEXT NOT NULL DEFAULT 'online', profile_picture_url TEXT NOT NULL DEFAULT '', banner_url TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())").execute(db).await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, country TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '', status_message TEXT NOT NULL DEFAULT '', presence TEXT NOT NULL DEFAULT 'online', phone TEXT NOT NULL DEFAULT '', about_me TEXT NOT NULL DEFAULT '', profile_picture_url TEXT NOT NULL DEFAULT '', banner_url TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())").execute(db).await?;
     for statement in [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_message TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS presence TEXT NOT NULL DEFAULT 'online'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS about_me TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_picture_url TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS banner_url TEXT NOT NULL DEFAULT ''",
     ] {
@@ -224,6 +239,8 @@ async fn signup(
         username: email.split('@').next().unwrap_or("member").to_owned(),
         status_message: String::new(),
         presence: "online".into(),
+        phone: String::new(),
+        about_me: String::new(),
     };
     let result = sqlx::query(
         "INSERT INTO users (id, email, password_hash, country, display_name, username, status_message, presence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -259,7 +276,7 @@ async fn login(
 ) -> Result<Json<AuthResponse>, (StatusCode, String)> {
     let email = input.email.trim().to_lowercase();
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country, display_name, username, status_message, presence FROM users WHERE email = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE email = $1",
     )
     .bind(&email)
     .fetch_optional(&state.db)
@@ -290,7 +307,7 @@ async fn me(
     .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token".into()))?
     .claims;
     let user = sqlx::query_as::<_, UserRow>(
-        "SELECT id, email, password_hash, country, display_name, username, status_message, presence FROM users WHERE id = $1",
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE id = $1",
     )
     .bind(Uuid::parse_str(&claims.sub).map_err(internal_error)?)
     .fetch_optional(&state.db)
@@ -305,6 +322,60 @@ async fn me(
         username: user.username,
         status_message: user.status_message,
         presence: user.presence,
+        phone: user.phone,
+        about_me: user.about_me,
+    }))
+}
+
+async fn update_profile(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<UpdateProfileRequest>,
+) -> Result<Json<PublicUser>, (StatusCode, String)> {
+    let token = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or((StatusCode::UNAUTHORIZED, "Missing bearer token".into()))?;
+    let claims = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &Validation::default(),
+    )
+    .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token".into()))?
+    .claims;
+    let user_id = Uuid::parse_str(&claims.sub).map_err(internal_error)?;
+    let display_name = input.display_name.trim();
+    let username = input.username.trim();
+    if display_name.is_empty() || username.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Display name and username are required".into()));
+    }
+    sqlx::query("UPDATE users SET display_name = $1, username = $2, phone = $3, about_me = $4 WHERE id = $5")
+        .bind(display_name)
+        .bind(username)
+        .bind(input.phone.trim())
+        .bind(input.about_me.trim())
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(internal_error)?;
+    let user = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(internal_error)?;
+    Ok(Json(PublicUser {
+        id: user.id,
+        email: user.email,
+        country: user.country,
+        display_name: user.display_name,
+        username: user.username,
+        status_message: user.status_message,
+        presence: user.presence,
+        phone: user.phone,
+        about_me: user.about_me,
     }))
 }
 
@@ -334,6 +405,8 @@ fn auth_response(user: &UserRow, secret: &str) -> Result<AuthResponse, (StatusCo
             username: user.username.clone(),
             status_message: user.status_message.clone(),
             presence: user.presence.clone(),
+            phone: user.phone.clone(),
+            about_me: user.about_me.clone(),
         },
     })
 }

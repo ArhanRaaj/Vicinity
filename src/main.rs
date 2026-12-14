@@ -68,6 +68,14 @@ struct LoginPayload {
     password: String,
 }
 
+#[derive(Clone, Serialize)]
+struct ProfilePayload {
+    display_name: String,
+    username: String,
+    phone: String,
+    about_me: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct PublicUser {
     id: String,
@@ -81,6 +89,10 @@ struct PublicUser {
     status_message: String,
     #[serde(default = "default_presence")]
     presence: String,
+    #[serde(default)]
+    phone: String,
+    #[serde(default)]
+    about_me: String,
 }
 
 fn default_presence() -> String {
@@ -101,6 +113,10 @@ struct AuthView {
     confirm_password: Entity<InputState>,
     country: String,
     country_index: usize,
+    display_name: Entity<InputState>,
+    username: Entity<InputState>,
+    phone: Entity<InputState>,
+    about_me: Entity<InputState>,
     terms_accepted: bool,
     busy: bool,
     message: String,
@@ -122,6 +138,10 @@ impl AuthView {
                 .new(|cx| InputState::new(window, cx).placeholder("Repeat your password")),
             country: COUNTRIES[0].to_owned(),
             country_index: 0,
+            display_name: cx.new(|cx| InputState::new(window, cx).default_value("Vicinity member")),
+            username: cx.new(|cx| InputState::new(window, cx).default_value("member")),
+            phone: cx.new(|cx| InputState::new(window, cx).placeholder("Add a phone number")),
+            about_me: cx.new(|cx| InputState::new(window, cx).placeholder("Tell people about yourself")),
             terms_accepted: false,
             busy: false,
             message: String::new(),
@@ -157,6 +177,26 @@ impl AuthView {
             )
     }
 
+    fn settings_field(label: &str, state: &Entity<InputState>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(0xbcb9d0)).child(label.to_owned()))
+            .child(
+                div()
+                    .h(px(38.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(0x171932))
+                    .border_1()
+                    .border_color(rgb(0x3a3d5e))
+                    .rounded_md()
+                    .child(Input::new(state).appearance(false).bordered(false).w_full()),
+            )
+    }
+
     fn set_message(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.message = message.into();
         self.message_is_error = is_error;
@@ -177,6 +217,31 @@ impl AuthView {
         self.country_index = (self.country_index + 1) % COUNTRIES.len();
         self.country = COUNTRIES[self.country_index].to_owned();
         cx.notify();
+    }
+
+    fn save_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.session_token.clone() else { return; };
+        let display_name = self.display_name.read(cx).value().to_string().trim().to_owned();
+        let username = self.username.read(cx).value().to_string().trim().to_owned();
+        let phone = self.phone.read(cx).value().to_string().trim().to_owned();
+        let about_me = self.about_me.read(cx).value().to_string().trim().to_owned();
+        self.busy = true;
+        self.message = "Saving your profile…".into();
+        self.message_is_error = false;
+        cx.notify();
+        self.auth_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                request_profile(&token, display_name, username, phone, about_me)
+            }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(user) => { view.user = Some(user); view.message = "Profile saved.".into(); view.message_is_error = false; }
+                    Err(error) => { view.message = error; view.message_is_error = true; }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -598,15 +663,13 @@ impl AuthView {
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let user = self.user.as_ref();
-        let email = user.map(|u| u.email.clone()).unwrap_or_else(|| "member@vicinity.app".into());
         let display_name = user.map(|u| u.display_name.clone()).unwrap_or_else(|| "Vicinity member".into());
         let username = user.map(|u| u.username.clone()).unwrap_or_else(|| "member".into());
-        let status = user.map(|u| u.status_message.clone()).unwrap_or_default();
 
         div()
             .size_full()
             .flex()
-            .bg(rgb(0xf7f5fb))
+            .bg(rgb(0x1f2140))
             .child(
                 div()
                     .w(px(78.))
@@ -630,7 +693,9 @@ impl AuthView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().w(px(42.)).h(px(42.)).flex().items_center().justify_center().bg(rgb(0x4d2fa7)).rounded_xl().text_size(px(18.)).text_color(rgb(WHITE)).child("⚙")),
+                    .child(div().w(px(42.)).h(px(42.)).flex().items_center().justify_center().bg(rgb(0x4d2fa7)).rounded_xl().text_size(px(18.)).text_color(rgb(WHITE)).child("⚙"))
+                    .child(div().mt_auto().h(px(80.)).w(px(58.)).bg(rgb(0x5c408f)).rounded_md().child(div().p(px(8.)).text_color(rgb(0xf2dcff)).child("〰〰〰")))
+                    .child(div().flex().items_center().gap_2().child(img(vicinity_mark()).w(px(30.)).h(px(30.)).object_fit(ObjectFit::Contain).rounded_lg()).child(div().text_xs().text_color(rgb(WHITE)).child(username.clone()))),
             )
             .child(
                 div()
@@ -640,17 +705,17 @@ impl AuthView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .bg(rgb(0xf0ecf8))
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Settings"))
-                    .child(div().mt_3().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child("ACCOUNT"))
+                    .bg(rgb(0x62518d))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Settings"))
+                    .child(div().mt_3().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(0xd8d1ea)).child("ACCOUNT"))
                     .children(["My Profile", "Security", "Notifications", "Privacy", "Appearance", "Voice & Audio"].into_iter().enumerate().map(|(index, label)| {
                         div()
                             .w_full()
                             .px_3()
                             .py_2()
                             .rounded_md()
-                            .text_color(rgb(if index == 0 { PURPLE } else { MUTED }))
-                            .bg(rgb(if index == 0 { 0xe5dcff } else { 0xf0ecf8 }))
+                            .text_color(rgb(if index == 0 { WHITE } else { 0xe7e2f3 }))
+                            .bg(rgb(if index == 0 { 0x392b68 } else { 0x62518d }))
                             .child(label)
                     })),
             )
@@ -662,14 +727,14 @@ impl AuthView {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(div().text_size(px(25.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Account Settings"))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child("Manage your profile, security, and account preferences."))
+                    .child(div().text_size(px(25.)).font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Account Settings"))
+                    .child(div().text_sm().text_color(rgb(0xbcb9d0)).child("Manage your profile, sign-in details and account."))
                     .child(
                         div()
                             .h(px(115.))
                             .w_full()
                             .rounded_xl()
-                            .bg(rgb(0x6d45d9))
+                            .bg(rgb(0x1dbee0))
                             .child(div().p(px(20.)).text_color(rgb(WHITE)).text_size(px(19.)).font_weight(FontWeight::BOLD).child("Make Vicinity feel like you")),
                     )
                     .child(
@@ -678,36 +743,36 @@ impl AuthView {
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .bg(rgb(WHITE))
+                            .bg(rgb(0x292b49))
                             .border_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(0x3e4165))
                             .rounded_xl()
-                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Profile"))
-                            .child(div().flex().items_center().gap_3().child(img(vicinity_mark()).w(px(64.)).h(px(64.)).object_fit(ObjectFit::Contain).rounded_xl()).child(div().flex().flex_col().gap_1().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(display_name.clone())).child(div().text_sm().text_color(rgb(MUTED)).child(format!("@{username}")))))
-                            .child(div().flex().gap_3().children([format!("Display name  {display_name}"), format!("Username  @{username}")].into_iter().map(|value| div().flex_1().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(INK)).child(value))))
-                            .child(div().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(MUTED)).child(format!("Email  {email}")))
-                            .child(div().p(px(12.)).bg(rgb(0xf8f6fc)).rounded_md().text_sm().text_color(rgb(MUTED)).child(format!("Status message  {}", if status.is_empty() { "Add a status message" } else { &status }))),
+                            .child(div().flex().items_center().gap_3().child(img(vicinity_mark()).w(px(56.)).h(px(56.)).object_fit(ObjectFit::Contain).rounded_xl()).child(div().flex().flex_col().gap_1().child(div().font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child(display_name.clone())).child(div().text_sm().text_color(rgb(0xbcb9d0)).child(format!("@{username}")))).child(Button::new("change-photo").primary().label("Change photo")).child(Button::new("remove-photo").secondary().label("Remove")))
+                            .child(div().flex().gap_3().children([Self::settings_field("Display name", &self.display_name), Self::settings_field("Username", &self.username)]))
+                            .child(div().flex().gap_3().children([Self::settings_field("Email", &self.email), Self::settings_field("Phone", &self.phone)]))
+                            .child(Self::settings_field("About me", &self.about_me))
+                            .child(Button::new("save-profile").primary().label(if self.busy { "Saving…" } else { "Save changes" }).on_click(cx.listener(|view, _, _, cx| view.save_profile(cx)))),
                     )
                     .child(
                         div()
                             .p(px(20.))
-                            .bg(rgb(WHITE))
+                            .bg(rgb(0x292b49))
                             .border_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(0x3e4165))
                             .rounded_xl()
-                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Password"))
-                            .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Keep your account secure with a strong password."))
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Password"))
+                            .child(div().mt_2().text_sm().text_color(rgb(0xbcb9d0)).child("Use at least 12 characters you don’t use elsewhere"))
                             .child(Button::new("change-password").secondary().label("Change password").mt_3()),
                     )
                     .child(
                         div()
                             .p(px(20.))
-                            .bg(rgb(WHITE))
+                            .bg(rgb(0x292b49))
                             .border_1()
                             .border_color(rgb(0xf2d9de))
                             .rounded_xl()
                             .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(rgb(RED)).child("Delete account"))
-                            .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Permanently remove your Vicinity account and data."))
+                            .child(div().mt_2().text_sm().text_color(rgb(0xbcb9d0)).child("Permanently removes your profile and data."))
                             .child(Button::new("delete-account").text().label("Delete account").mt_3()),
                     ),
             )
@@ -719,10 +784,14 @@ impl AuthView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .bg(rgb(0xf0ecf8))
+                    .bg(rgb(0x2a2c49))
                     .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child("ACCOUNT STATUS"))
-                    .child(div().p(px(16.)).bg(rgb(WHITE)).rounded_xl().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(display_name)).child(div().mt_1().text_sm().text_color(rgb(MUTED)).child(format!("@{username}"))))
-                    .child(div().p(px(16.)).bg(rgb(WHITE)).rounded_xl().child(div().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child("Current account")).child(div().mt_1().text_sm().text_color(rgb(GREEN)).child("Active")))
+                    .child(div().p(px(16.)).bg(rgb(0x3b3e5d)).rounded_md().child(div().font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Email")).child(div().mt_1().text_sm().text_color(rgb(0x5ce0b1)).child("Verified")))
+                    .child(div().p(px(16.)).bg(rgb(0x3b3e5d)).rounded_md().child(div().font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Two-factor")).child(div().mt_1().text_sm().text_color(rgb(0x5ce0b1)).child("On")))
+                    .child(div().p(px(16.)).bg(rgb(0x3b3e5d)).rounded_md().child(div().font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Phone")).child(div().mt_1().text_sm().text_color(rgb(0xffc05a)).child("Not added")))
+                    .child(div().p(px(16.)).bg(rgb(0x3b3e5d)).rounded_md().child(div().font_weight(FontWeight::BOLD).text_color(rgb(WHITE)).child("Active sessions")).child(div().mt_1().text_sm().text_color(rgb(WHITE)).child("1 device")))
+                    .child(div().mt_auto().text_xs().text_color(rgb(MUTED)).child("Connected accounts"))
+                    .child(div().p(px(16.)).bg(rgb(0x3b3e5d)).rounded_md().text_color(rgb(WHITE)).child("◎  @vicinity"))
                     .child(div().mt_auto().text_xs().text_color(rgb(MUTED)).child("Vicinity · Victus Cloud")),
             )
     }
@@ -802,6 +871,35 @@ fn request_auth(
             status.as_u16()
         )
     })
+}
+
+fn request_profile(
+    token: &str,
+    display_name: String,
+    username: String,
+    phone: String,
+    about_me: String,
+) -> Result<PublicUser, String> {
+    let client = Client::builder()
+        .https_only(API_BASE_URL.starts_with("https://"))
+        .build()
+        .map_err(|error| format!("Could not initialize networking: {error}"))?;
+    let response = client
+        .put(format!("{API_BASE_URL}/api/auth/me/profile"))
+        .bearer_auth(token)
+        .json(&ProfilePayload { display_name, username, phone, about_me })
+        .send()
+        .map_err(|error| format!("Could not reach Vicinity: {error}"))?;
+    let status = response.status();
+    let body = response.text().unwrap_or_default();
+    if !status.is_success() {
+        return Err(serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|json| json.get("error").and_then(|value| value.as_str()).map(str::to_owned))
+            .unwrap_or_else(|| format!("Vicinity API returned HTTP {}.", status.as_u16())));
+    }
+    serde_json::from_str::<PublicUser>(&body)
+        .map_err(|_| format!("Vicinity API returned an invalid response (HTTP {}).", status.as_u16()))
 }
 
 fn main() {
