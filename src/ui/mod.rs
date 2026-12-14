@@ -101,6 +101,12 @@ pub fn figma_mic_hex() -> Arc<Image> {
         .clone()
 }
 
+pub fn figma_profile_hex() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/profile-hex.png")))
+        .clone()
+}
+
 pub fn vicinity_mark() -> Arc<Image> {
     static MARK: OnceLock<Arc<Image>> = OnceLock::new();
     MARK.get_or_init(|| embedded_png(include_bytes!("../../assets/vicinity-new-mark.png")))
@@ -522,7 +528,7 @@ impl AuthView {
     }
 
     pub fn active_avatar(&self) -> Arc<Image> {
-        self.custom_avatar.clone().unwrap_or_else(vicinity_mark)
+        self.custom_avatar.clone().unwrap_or_else(figma_profile_hex)
     }
 
     pub fn current_display_name(&self, cx: &App) -> String {
