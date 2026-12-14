@@ -120,6 +120,12 @@ struct UpdateProfileRequest {
     banner_url: String,
 }
 
+#[derive(Deserialize)]
+struct UpdatePasswordRequest {
+    current_password: String,
+    new_password: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Claims {
     sub: String,
@@ -167,6 +173,7 @@ async fn main() {
         .route("/api/auth/login", axum::routing::post(login))
         .route("/api/auth/me", get(me))
         .route("/api/auth/me/profile", axum::routing::put(update_profile))
+        .route("/api/auth/me/password", axum::routing::put(update_password))
         .route("/api/channels", get(list_channels))
         .route(
             "/api/channels/:channel_id/messages",
@@ -330,6 +337,56 @@ async fn me(
         about_me: user.about_me,
         banner_url: user.banner_url,
     }))
+}
+
+async fn update_password(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<UpdatePasswordRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let token = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or((StatusCode::UNAUTHORIZED, "Missing bearer token".into()))?;
+    let claims = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(state.jwt_secret.as_bytes()),
+        &Validation::default(),
+    )
+    .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token".into()))?
+    .claims;
+    let user_id = Uuid::parse_str(&claims.sub).map_err(internal_error)?;
+    if input.new_password.chars().count() < 12 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "New password must contain at least 12 characters".into(),
+        ));
+    }
+    let user = sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, password_hash, country, display_name, username, status_message, presence, phone, about_me, banner_url FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(internal_error)?
+    .ok_or((StatusCode::UNAUTHORIZED, "User not found".into()))?;
+    let parsed = PasswordHash::new(&user.password_hash).map_err(internal_error)?;
+    Argon2::default()
+        .verify_password(input.current_password.as_bytes(), &parsed)
+        .map_err(|_| (StatusCode::UNAUTHORIZED, "Current password is incorrect".into()))?;
+    let salt = SaltString::generate(&mut OsRng);
+    let new_hash = Argon2::default()
+        .hash_password(input.new_password.as_bytes(), &salt)
+        .map_err(internal_error)?
+        .to_string();
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(new_hash)
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(internal_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn update_profile(

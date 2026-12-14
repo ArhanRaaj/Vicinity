@@ -1,0 +1,447 @@
+pub mod auth;
+pub mod components;
+pub mod settings;
+pub mod shell;
+pub mod theme;
+pub mod workspace;
+
+use crate::i18n::I18n;
+use gpui_kit::component::{input::InputState, slider::SliderState};
+use gpui_kit::*;
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, OnceLock};
+use theme::{AccentColor, MessageDensity, Palette, ThemePreference};
+
+pub const UPDATE_REPOSITORY: &str = "ArhanRaaj/Vicinity";
+pub const BUILD_ID: &str = match option_env!("VICINITY_BUILD_ID") {
+    Some(value) => value,
+    None => "dev",
+};
+
+pub const API_BASE_URL: &str = match option_env!("VICINITY_API_URL") {
+    Some(value) => value,
+    None => "http://paid5.victuscloud.com:25578",
+};
+
+pub const COUNTRIES: &[&str] = &[
+    "India",
+    "United States",
+    "United Kingdom",
+    "Canada",
+    "Australia",
+    "Germany",
+    "France",
+    "Singapore",
+    "United Arab Emirates",
+    "Japan",
+    "Brazil",
+    "Other",
+];
+
+pub fn embedded_png(bytes: &'static [u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+}
+
+pub fn vicinity_mark() -> Arc<Image> {
+    static MARK: OnceLock<Arc<Image>> = OnceLock::new();
+    MARK.get_or_init(|| embedded_png(include_bytes!("../../assets/vicinity-new-mark.png")))
+        .clone()
+}
+
+pub fn auth_background() -> Arc<Image> {
+    static BACKGROUND: OnceLock<Arc<Image>> = OnceLock::new();
+    BACKGROUND
+        .get_or_init(|| embedded_png(include_bytes!("../../assets/vicinity-auth-background.png")))
+        .clone()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    Login,
+    Signup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsTab {
+    MyProfile,
+    Security,
+    Notifications,
+    Privacy,
+    Appearance,
+    VoiceAndAudio,
+    Billing,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 7] = [
+        Self::MyProfile,
+        Self::Security,
+        Self::Notifications,
+        Self::Privacy,
+        Self::Appearance,
+        Self::VoiceAndAudio,
+        Self::Billing,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MyProfile => "My Profile",
+            Self::Security => "Security",
+            Self::Notifications => "Notifications",
+            Self::Privacy => "Privacy",
+            Self::Appearance => "Appearance",
+            Self::VoiceAndAudio => "Voice & Audio",
+            Self::Billing => "Billing",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpaceRailItem {
+    Home,
+    Communities,
+    Media,
+    Settings,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SignupPayload {
+    pub email: String,
+    pub password: String,
+    pub country: String,
+    pub terms_accepted: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct LoginPayload {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ProfilePayload {
+    pub display_name: String,
+    pub username: String,
+    pub phone: String,
+    pub about_me: String,
+    pub banner_url: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PasswordPayload {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct PublicUser {
+    pub id: String,
+    pub email: String,
+    pub country: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub status_message: String,
+    #[serde(default = "default_presence")]
+    pub presence: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub about_me: String,
+    #[serde(default)]
+    pub banner_url: String,
+}
+
+fn default_presence() -> String {
+    "online".into()
+}
+
+#[derive(Clone, Deserialize)]
+pub struct AuthResponse {
+    pub token: String,
+    pub user: PublicUser,
+}
+
+#[derive(Clone)]
+pub struct SessionDevice {
+    pub id: &'static str,
+    pub name: String,
+    pub subtitle: String,
+    pub current: bool,
+}
+
+#[derive(Clone)]
+pub struct BlockedPerson {
+    pub name: String,
+    pub handle: String,
+}
+
+#[derive(Clone)]
+pub struct SecuritySettings {
+    pub authenticator_app: bool,
+    pub sms_codes: bool,
+    pub backup_codes_saved: bool,
+    pub show_backup_codes: bool,
+    pub sessions: Vec<SessionDevice>,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        let device_name = if cfg!(target_os = "windows") {
+            "Vicinity for Windows"
+        } else if cfg!(target_os = "macos") {
+            "Vicinity for Mac"
+        } else {
+            "Vicinity for Linux"
+        };
+        Self {
+            authenticator_app: true,
+            sms_codes: false,
+            backup_codes_saved: false,
+            show_backup_codes: false,
+            sessions: vec![
+                SessionDevice {
+                    id: "current",
+                    name: device_name.into(),
+                    subtitle: "This device · Active now".into(),
+                    current: true,
+                },
+                SessionDevice {
+                    id: "android",
+                    name: "Vicinity for Android".into(),
+                    subtitle: "Last active 2 days ago".into(),
+                    current: false,
+                },
+            ],
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct NotificationSettings {
+    pub dm_push: bool,
+    pub dm_email: bool,
+    pub mentions_push: bool,
+    pub mentions_email: bool,
+    pub friends_push: bool,
+    pub friends_email: bool,
+    pub members_push: bool,
+    pub members_email: bool,
+    pub events_push: bool,
+    pub events_email: bool,
+    pub news_push: bool,
+    pub news_email: bool,
+    pub quiet_hours: bool,
+    pub quiet_from: &'static str,
+    pub quiet_to: &'static str,
+    pub sounds: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            dm_push: true,
+            dm_email: true,
+            mentions_push: true,
+            mentions_email: false,
+            friends_push: true,
+            friends_email: true,
+            members_push: false,
+            members_email: false,
+            events_push: true,
+            events_email: true,
+            news_push: false,
+            news_email: false,
+            quiet_hours: true,
+            quiet_from: "22:00",
+            quiet_to: "08:00",
+            sounds: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PrivacySettings {
+    pub direct_messages: &'static str,
+    pub friend_requests: &'static str,
+    pub online_status: &'static str,
+    pub show_activity: bool,
+    pub read_receipts: bool,
+    pub personalised_suggestions: bool,
+    pub blocked: Vec<BlockedPerson>,
+    pub data_export_requested: bool,
+}
+
+impl Default for PrivacySettings {
+    fn default() -> Self {
+        Self {
+            direct_messages: "Friends only",
+            friend_requests: "Everyone",
+            online_status: "Friends only",
+            show_activity: true,
+            read_receipts: true,
+            personalised_suggestions: false,
+            blocked: vec![
+                BlockedPerson {
+                    name: "Alex Rowan".into(),
+                    handle: "@alexrowan".into(),
+                },
+                BlockedPerson {
+                    name: "Sam Ellery".into(),
+                    handle: "@samellery".into(),
+                },
+            ],
+            data_export_requested: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppearanceSettings {
+    pub theme: ThemePreference,
+    pub accent: AccentColor,
+    pub density: MessageDensity,
+    pub text_size_pct: f32,
+    pub reduce_motion: bool,
+    pub language: &'static str,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::Dark,
+            accent: AccentColor::Violet,
+            density: MessageDensity::Comfortable,
+            text_size_pct: 50.,
+            reduce_motion: false,
+            language: "English (India)",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct VoiceSettings {
+    pub input_device: &'static str,
+    pub output_device: &'static str,
+    pub input_volume_pct: f32,
+    pub output_volume_pct: f32,
+    pub noise_suppression: bool,
+    pub echo_cancellation: bool,
+    pub auto_gain: bool,
+    pub push_to_talk: bool,
+    pub mic_testing: bool,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            input_device: "Default Microphone",
+            output_device: "Default Headphones",
+            input_volume_pct: 80.,
+            output_volume_pct: 100.,
+            noise_suppression: true,
+            echo_cancellation: true,
+            auto_gain: true,
+            push_to_talk: false,
+            mic_testing: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ChatMessage {
+    pub author: String,
+    pub handle: String,
+    pub time: String,
+    pub channel: String,
+    pub body: String,
+}
+
+pub struct AuthView {
+    pub copy: I18n,
+    pub mode: AuthMode,
+    pub email: Entity<InputState>,
+    pub password: Entity<InputState>,
+    pub confirm_password: Entity<InputState>,
+    pub country: String,
+    pub country_index: usize,
+
+    // Profile inputs
+    pub display_name: Entity<InputState>,
+    pub username: Entity<InputState>,
+    pub profile_email: Entity<InputState>,
+    pub phone: Entity<InputState>,
+    pub about_me: Entity<InputState>,
+    pub banner_url: Entity<InputState>,
+
+    // Security inputs
+    pub current_password: Entity<InputState>,
+    pub new_password: Entity<InputState>,
+    pub confirm_new_password: Entity<InputState>,
+
+    // Global search & workspace composer
+    pub search_query: Entity<InputState>,
+    pub chat_input: Entity<InputState>,
+
+    // Sliders
+    pub text_size_slider: Entity<SliderState>,
+    pub input_volume_slider: Entity<SliderState>,
+    pub output_volume_slider: Entity<SliderState>,
+
+    // Auth & Session state
+    pub terms_accepted: bool,
+    pub busy: bool,
+    pub message: String,
+    pub message_is_error: bool,
+    pub user: Option<PublicUser>,
+    pub session_token: Option<String>,
+    pub auth_task: Option<Task<()>>,
+    pub pending_profile_sync: bool,
+
+    // Navigation & Shell state
+    pub settings_open: bool,
+    pub active_settings_tab: SettingsTab,
+    pub active_space: SpaceRailItem,
+    pub active_channel: &'static str,
+    pub mic_muted: bool,
+    pub deafened: bool,
+    pub open_dropdown: Option<&'static str>,
+    pub banner_preset: usize,
+    pub photo_removed: bool,
+    pub confirm_delete_step: bool,
+    pub confirm_deactivate_step: bool,
+
+    // Page settings models (draft + saved)
+    pub security: SecuritySettings,
+    pub notifications: NotificationSettings,
+    pub saved_notifications: NotificationSettings,
+    pub privacy: PrivacySettings,
+    pub saved_privacy: PrivacySettings,
+    pub appearance: AppearanceSettings,
+    pub saved_appearance: AppearanceSettings,
+    pub voice: VoiceSettings,
+    pub saved_voice: VoiceSettings,
+
+    // Workspace messages
+    pub messages: Vec<ChatMessage>,
+}
+
+impl AuthView {
+    pub fn palette(&self, window: &Window) -> Palette {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        Palette::resolve(
+            self.appearance.theme,
+            self.appearance.accent,
+            self.appearance.density,
+            self.appearance.text_size_pct,
+            self.appearance.reduce_motion,
+            system_dark,
+        )
+    }
+}
