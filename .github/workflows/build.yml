@@ -1,0 +1,65 @@
+name: Build Vicinity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-windows:
+    name: Windows desktop EXE
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+      - name: Build Vicinity
+        run: cargo build --release --bin vicinity
+      - name: Package desktop app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\vicinity-windows | Out-Null
+          Copy-Item target\release\vicinity.exe dist\vicinity-windows\Vicinity.exe
+          Copy-Item README.md dist\vicinity-windows\README.md
+          Compress-Archive -Path dist\vicinity-windows\* -DestinationPath dist\Vicinity-Windows.zip
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vicinity-windows
+          path: dist/Vicinity-Windows.zip
+
+  mobile-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Rust and Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --locked
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+      - name: Build Vicinity APK
+        run: cargo apk build --release --target aarch64-linux-android
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vicinity-android
+          path: target/release/apk/*.apk
