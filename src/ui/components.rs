@@ -421,8 +421,63 @@ pub fn hex_ring_canvas(size: f32, stroke_color: u32, fill_color: u32, stroke_w: 
     .inset_0()
 }
 
+pub fn hex_looper_canvas(size: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = bounds.origin.x + bounds.size.width * 0.5;
+            let cy = bounds.origin.y + bounds.size.height * 0.5;
+            let base_r = size * 0.44;
+            // 14 rotated rounded-corner hexagon rings matching Figma LooperGroup
+            for ring in 0..14 {
+                let rot = (ring as f32) * (23.0_f32.to_radians());
+                let r = base_r + ((ring % 3) as f32) * 1.5;
+                let mut stroke = PathBuilder::stroke(px(1.0));
+                let mut pts = Vec::with_capacity(6);
+                for i in 0..6 {
+                    let angle = rot + std::f32::consts::FRAC_PI_6 + (i as f32) * std::f32::consts::FRAC_PI_3;
+                    pts.push(point(cx + px(r * angle.cos()), cy + px(r * angle.sin())));
+                }
+                for i in 0..6 {
+                    let prev = pts[(i + 5) % 6];
+                    let curr = pts[i];
+                    let next = pts[(i + 1) % 6];
+                    let p_in = point(
+                        curr.x * 0.86 + prev.x * 0.14,
+                        curr.y * 0.86 + prev.y * 0.14,
+                    );
+                    let p_out = point(
+                        curr.x * 0.86 + next.x * 0.14,
+                        curr.y * 0.86 + next.y * 0.14,
+                    );
+                    if i == 0 {
+                        stroke.move_to(p_in);
+                    } else {
+                        stroke.line_to(p_in);
+                    }
+                    stroke.cubic_bezier_to(p_out, curr, curr);
+                }
+                stroke.close();
+                let color = if ring % 2 == 0 {
+                    rgba(0x4fc8ff30)
+                } else {
+                    rgba(0x9b6dff2c)
+                };
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .w(px(size))
+    .h(px(size))
+    .absolute()
+    .inset_0()
+}
+
 pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
-    let outer = size + 14.;
+    let show_looper = size >= 56.;
+    let outer = if show_looper { size + 58. } else { size + 12. };
     div()
         .w(px(outer))
         .h(px(outer))
@@ -430,7 +485,10 @@ pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(hex_ring_canvas(outer, 0x4f68b8, 0x242646, 1.2))
+        .when(show_looper, |el| el.child(hex_looper_canvas(outer)))
+        .when(!show_looper, |el| {
+            el.child(hex_ring_canvas(outer, 0x4f68b8, 0x242646, 1.2))
+        })
         .child(hex_ring_canvas(size + 6., p.accent_primary, 0x1d1e38, 1.8))
         .child(
             img(image)

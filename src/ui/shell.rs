@@ -28,7 +28,7 @@ impl AuthView {
         let username = self.current_username(cx);
         let avatar_img = self.active_avatar();
 
-        // Exact Figma curved dock pocket on the 76px rail (`Bar` path: #383A57 @ 50% + #FFFFFF33 edge)
+        // Exact Figma curved dock pocket on the 76px rail (`Bar` path)
         let curved_rail_pocket = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -38,11 +38,11 @@ impl AuthView {
                 let h = bounds.size.height;
 
                 let x_seam = x0 + w - px(1.);
-                let x_edge = x0 + px(9.);
-                let top_start = y0 + px(36.);
-                let pocket_top = y0 + px(130.);
-                let pocket_bot = y0 + px(424.);
-                let bot_end = y0 + px(519.);
+                let x_edge = x0 + px(11.);
+                let top_start = y0 + px(14.);
+                let pocket_top = y0 + px(108.);
+                let pocket_bot = y0 + px(398.);
+                let bot_end = y0 + px(492.);
 
                 let mut fill = PathBuilder::fill();
                 fill.move_to(point(x_seam, y0));
@@ -76,10 +76,10 @@ impl AuthView {
                 fill.close();
 
                 if let Ok(path) = fill.build() {
-                    window.paint_path(path, rgba(0x383a5780));
+                    window.paint_path(path, rgba(0x383a57a8));
                 }
 
-                // Subtle 1px highlight edge along the curved border (#FFFFFF @ 20%)
+                // Subtle 1px highlight edge along the curved border (#FFFFFF @ 25%)
                 let mut stroke = PathBuilder::stroke(px(1.));
                 stroke.move_to(point(x_seam, y0));
                 stroke.line_to(point(x_seam, top_start));
@@ -109,7 +109,7 @@ impl AuthView {
                 stroke.line_to(point(x_seam, y0 + h));
 
                 if let Ok(path) = stroke.build() {
-                    window.paint_path(path, rgba(0xffffff33));
+                    window.paint_path(path, rgba(0xffffff40));
                 }
             },
         )
@@ -122,23 +122,52 @@ impl AuthView {
         let active_media = !self.settings_open && self.active_space == SpaceRailItem::Media;
         let active_settings = self.settings_open;
 
+        // Calculate exact Y of active orb for the under-pocket glow (`Selected effets`)
+        let active_idx: Option<f32> = if active_home {
+            Some(0.)
+        } else if active_comm {
+            Some(1.)
+        } else if active_media {
+            Some(2.)
+        } else if active_settings {
+            Some(3.)
+        } else {
+            None
+        };
+
         let rail = div()
             .w(px(76.))
             .h_full()
             .relative()
-            .bg(rgba(0x1d203e4d))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgb(0x7c6cb0), 0.),
+                linear_color_stop(rgb(0x9b8ccb), 1.),
+            ))
+            .when_some(active_idx, |el, idx| {
+                // Soft purple-cyan glow painted BEHIND the translucent dark pocket just like Figma
+                let orb_top = 116. + idx * 62.;
+                el.child(
+                    img(figma_selected_effects())
+                        .w(px(72.))
+                        .h(px(72.))
+                        .object_fit(ObjectFit::Contain)
+                        .absolute()
+                        .left(px(5.))
+                        .top(px(orb_top - 16.)),
+                )
+            })
             .child(curved_rail_pocket)
             .child(
                 div()
                     .size_full()
                     .relative()
-                    .flex()
-                    .flex_col()
-                    .items_center()
                     .child(
                         div()
                             .id("rail-brand")
-                            .mt(px(22.))
+                            .absolute()
+                            .left(px(19.))
+                            .top(px(14.))
                             .w(px(38.))
                             .h(px(44.))
                             .flex()
@@ -160,12 +189,13 @@ impl AuthView {
                     )
                     .child(
                         div()
-                            .mt(px(66.))
+                            .absolute()
+                            .top(px(116.))
+                            .left_0()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .items_center()
-                            .gap(px(24.))
+                            .gap(px(22.))
                             .child(self.rail_image_orb(
                                 "rail-home",
                                 figma_orb1(),
@@ -215,26 +245,34 @@ impl AuthView {
                             ))
                             .child(
                                 div()
-                                    .id("rail-add")
-                                    .w(px(40.))
+                                    .w_full()
                                     .h(px(40.))
+                                    .pl(px(23.))
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.88))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.message =
-                                            "Custom community spaces are managed from your workspace."
-                                                .into();
-                                        view.message_is_error = false;
-                                        cx.notify();
-                                    }))
                                     .child(
-                                        img(figma_logo_add())
+                                        div()
+                                            .id("rail-add")
                                             .w(px(40.))
                                             .h(px(40.))
-                                            .object_fit(ObjectFit::Contain),
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.88))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.message =
+                                                    "Custom community spaces are managed from your workspace."
+                                                        .into();
+                                                view.message_is_error = false;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                img(figma_logo_add())
+                                                    .w(px(40.))
+                                                    .h(px(40.))
+                                                    .object_fit(ObjectFit::Contain),
+                                            ),
                                     ),
                             ),
                     ),
@@ -646,27 +684,18 @@ impl AuthView {
         div()
             .w_full()
             .h(px(40.))
+            .pl(px(23.))
             .relative()
             .flex()
             .items_center()
-            .justify_center()
             .when(active, |el| {
                 el.child(
-                    img(figma_selected_effects())
-                        .w(px(72.))
-                        .h(px(72.))
-                        .object_fit(ObjectFit::Contain)
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(-16.)),
-                )
-                .child(
                     img(figma_selected_pill())
-                        .w(px(7.4))
+                        .w(px(8.))
                         .h(px(37.))
                         .object_fit(ObjectFit::Contain)
                         .absolute()
-                        .left(px(4.8))
+                        .left(px(7.))
                         .top(px(1.5)),
                 )
             })
