@@ -9,13 +9,13 @@ The desktop app is built with Rust, GPUI Kit (GPUI), Cargo, and Fluent localizat
 For development, install the stable Rust toolchain and the Windows C++ build tools required by GPUI, then run:
 
 ```text
-cargo run
+cargo run --features desktop --bin vicinity
 ```
 
 ## Run the realtime server
 
 ```text
-cargo run --bin server
+cargo run --no-default-features --bin server
 ```
 
 Set `DATABASE_URL`, `VICINITY_JWT_SECRET`, and `SERVER_PORT` first. Copy `.env.example` to `.env`, replace the placeholders, then run the server. The API binds to `0.0.0.0:${SERVER_PORT}` so it can run behind a public HTTPS reverse proxy or a Pterodactyl allocation. It provides health, PostgreSQL-backed signup/login, JWT sessions, text-channel listing, message history, message creation, and a WebSocket event stream.

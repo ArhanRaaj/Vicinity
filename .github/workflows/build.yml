@@ -24,7 +24,7 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
           VICINITY_API_URL: https://api.victuscloud.com
-        run: cargo build --release --bin vicinity
+        run: cargo build --release --no-default-features --features desktop --bin vicinity
       - name: Package desktop app
         shell: pwsh
         run: |
