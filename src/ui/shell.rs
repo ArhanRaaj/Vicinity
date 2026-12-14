@@ -21,25 +21,9 @@ impl AuthView {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let user = self.user.as_ref();
-        let display_name = user
-            .map(|u| {
-                if u.display_name.trim().is_empty() {
-                    "Sophie Fortune".to_owned()
-                } else {
-                    u.display_name.clone()
-                }
-            })
-            .unwrap_or_else(|| "Sophie Fortune".into());
-        let username = user
-            .map(|u| {
-                if u.username.trim().is_empty() {
-                    "sophiefortune".to_owned()
-                } else {
-                    u.username.clone()
-                }
-            })
-            .unwrap_or_else(|| "sophiefortune".into());
+        let display_name = self.current_display_name(cx);
+        let username = self.current_username(cx);
+        let avatar_img = self.active_avatar();
 
         let rail = div()
             .w(px(66.))
@@ -57,13 +41,12 @@ impl AuthView {
             .child(
                 div()
                     .id("rail-brand")
-                    .w(px(40.))
-                    .h(px(40.))
-                    .rounded(px(12.))
+                    .w(px(38.))
+                    .h(px(38.))
+                    .rounded(px(11.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(0x4f3f86))
                     .cursor_pointer()
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.settings_open = false;
@@ -73,18 +56,18 @@ impl AuthView {
                     }))
                     .child(
                         img(vicinity_mark())
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(36.))
+                            .h(px(36.))
                             .object_fit(ObjectFit::Contain)
-                            .rounded(px(8.)),
+                            .rounded(px(10.)),
                     ),
             )
-            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0x5d4f92)))
+            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0x5c4f8e)))
             .child(self.rail_orb(
                 "rail-home",
                 SpaceRailItem::Home,
-                0x38bdf8,
-                0x6366f1,
+                0x2b3e82,
+                0x3b82f6,
                 IconName::MessageSquare,
                 !self.settings_open && self.active_space == SpaceRailItem::Home,
                 p,
@@ -99,8 +82,8 @@ impl AuthView {
             .child(self.rail_orb(
                 "rail-communities",
                 SpaceRailItem::Communities,
+                0xd97706,
                 0xf59e0b,
-                0xef4444,
                 IconName::Users,
                 !self.settings_open && self.active_space == SpaceRailItem::Communities,
                 p,
@@ -115,8 +98,8 @@ impl AuthView {
             .child(self.rail_orb(
                 "rail-media",
                 SpaceRailItem::Media,
-                0xa855f7,
-                0xec4899,
+                0x271f42,
+                0x4a3173,
                 IconName::Sparkles,
                 !self.settings_open && self.active_space == SpaceRailItem::Media,
                 p,
@@ -131,8 +114,8 @@ impl AuthView {
             .child(self.rail_orb(
                 "rail-settings",
                 SpaceRailItem::Settings,
-                0x22d3ee,
-                0xc054ff,
+                0x2f2559,
+                0x7c3aed,
                 IconName::Compass,
                 self.settings_open,
                 p,
@@ -149,14 +132,14 @@ impl AuthView {
                     .w(px(36.))
                     .h(px(36.))
                     .rounded_full()
-                    .bg(rgb(0x4c4276))
+                    .bg(rgb(0x52467c))
                     .border_1()
-                    .border_color(rgb(0x635791))
+                    .border_color(rgb(0x695c96))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x5c508b)))
+                    .hover(|s| s.bg(rgb(0x60538e)))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.message = "Custom community spaces are managed from your workspace.".into();
                         view.message_is_error = false;
@@ -179,14 +162,13 @@ impl AuthView {
                 div()
                     .h(px(46.))
                     .px(px(16.))
+                    .pt(px(6.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .border_b_1()
-                    .border_color(rgb(0x74689c))
                     .child(
                         div()
-                            .text_size(p.fs(15.))
+                            .text_size(p.fs(15.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(p.sidebar_text))
                             .child(sidebar_title.to_owned()),
@@ -196,7 +178,8 @@ impl AuthView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p(px(12.))
+                    .px(px(10.))
+                    .py(px(8.))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -238,7 +221,7 @@ impl AuthView {
                             .items_center()
                             .justify_center()
                             .child(
-                                img(vicinity_mark())
+                                img(avatar_img.clone())
                                     .w(px(22.))
                                     .h(px(22.))
                                     .object_fit(ObjectFit::Cover)
@@ -258,7 +241,8 @@ impl AuthView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(8.))
+                    .pr(px(2.))
                     .child(
                         div()
                             .id("footer-mic")
@@ -335,7 +319,7 @@ impl AuthView {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().flex().child(rail).child(nav_sidebar))
-            .child(audio_waveform(self.mic_muted, self.deafened, p))
+            .child(audio_waveform(self.mic_muted, self.deafened, &self.mic_levels, p))
             .child(user_footer);
 
         let top_bar = div()
@@ -462,7 +446,7 @@ impl AuthView {
                     .items_center()
                     .gap(px(6.))
                     .pt(px(4.))
-                    .child(hex_avatar(64., vicinity_mark(), p))
+                    .child(hex_avatar(64., avatar_img, p))
                     .child(
                         div()
                             .mt(px(4.))
@@ -571,7 +555,7 @@ impl AuthView {
         color_b: u32,
         icon: IconName,
         active: bool,
-        p: Palette,
+        _p: Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Div {
         div()
@@ -585,10 +569,10 @@ impl AuthView {
                     div()
                         .absolute()
                         .left_0()
-                        .w(px(4.))
-                        .h(px(22.))
+                        .w(px(3.))
+                        .h(px(20.))
                         .rounded_r_full()
-                        .bg(rgb(p.accent_secondary)),
+                        .bg(rgb(0x52c4ff)),
                 )
             })
             .child(
@@ -606,10 +590,13 @@ impl AuthView {
                         linear_color_stop(rgb(color_b), 1.),
                     ))
                     .when(active, |el| {
-                        el.border_2().border_color(rgb(0xffffff))
+                        el.border_2().border_color(rgb(0x6bd4ff))
+                    })
+                    .when(!active, |el| {
+                        el.border_1().border_color(rgb(0x5c4f8f))
                     })
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
+                    .hover(|s| s.opacity(0.92))
                     .on_click(on_click)
                     .child(svg_icon(icon, 16., 0xffffff)),
             )

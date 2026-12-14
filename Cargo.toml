@@ -7,6 +7,7 @@ description = "Vicinity desktop community client for Victus Cloud."
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:cpal",
     "dep:fluent-bundle",
     "dep:gpui-kit",
     "dep:reqwest",
@@ -37,3 +38,4 @@ argon2 = "0.5"
 jsonwebtoken = "9"
 dotenvy = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
+cpal = { version = "0.15", optional = true }

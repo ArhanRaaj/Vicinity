@@ -368,28 +368,8 @@ impl AuthView {
         if body.is_empty() {
             return;
         }
-        let author = self
-            .user
-            .as_ref()
-            .map(|u| {
-                if u.display_name.trim().is_empty() {
-                    "Sophie Fortune".to_owned()
-                } else {
-                    u.display_name.clone()
-                }
-            })
-            .unwrap_or_else(|| "Sophie Fortune".into());
-        let handle = self
-            .user
-            .as_ref()
-            .map(|u| {
-                if u.username.trim().is_empty() {
-                    "@sophiefortune".to_owned()
-                } else {
-                    format!("@{}", u.username)
-                }
-            })
-            .unwrap_or_else(|| "@sophiefortune".into());
+        let author = self.current_display_name(cx);
+        let handle = format!("@{}", self.current_username(cx));
 
         self.messages.push(ChatMessage {
             author,

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod components;
+pub mod mic;
 pub mod settings;
 pub mod shell;
 pub mod theme;
@@ -69,18 +70,16 @@ pub enum SettingsTab {
     Privacy,
     Appearance,
     VoiceAndAudio,
-    Billing,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::MyProfile,
         Self::Security,
         Self::Notifications,
         Self::Privacy,
         Self::Appearance,
         Self::VoiceAndAudio,
-        Self::Billing,
     ];
 
     pub fn label(self) -> &'static str {
@@ -91,7 +90,6 @@ impl SettingsTab {
             Self::Privacy => "Privacy",
             Self::Appearance => "Appearance",
             Self::VoiceAndAudio => "Voice & Audio",
-            Self::Billing => "Billing",
         }
     }
 }
@@ -351,6 +349,18 @@ impl Default for VoiceSettings {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct LocalProfileCache {
+    pub display_name: String,
+    pub username: String,
+    pub phone: String,
+    pub about_me: String,
+    pub banner_url: String,
+    pub avatar_path: Option<String>,
+    pub banner_path: Option<String>,
+    pub banner_preset: usize,
+}
+
 #[derive(Clone)]
 pub struct ChatMessage {
     pub author: String,
@@ -408,8 +418,16 @@ pub struct AuthView {
     pub active_channel: &'static str,
     pub mic_muted: bool,
     pub deafened: bool,
+    pub _mic_monitor: mic::MicMonitor,
+    pub mic_levels: [f32; mic::WAVEFORM_BARS],
+    pub mic_rms: f32,
+    pub _mic_task: Option<Task<()>>,
     pub open_dropdown: Option<&'static str>,
     pub banner_preset: usize,
+    pub custom_avatar: Option<Arc<Image>>,
+    pub custom_avatar_path: Option<String>,
+    pub custom_banner: Option<Arc<Image>>,
+    pub custom_banner_path: Option<String>,
     pub photo_removed: bool,
     pub confirm_delete_step: bool,
     pub confirm_deactivate_step: bool,
@@ -443,5 +461,31 @@ impl AuthView {
             self.appearance.reduce_motion,
             system_dark,
         )
+    }
+
+    pub fn active_avatar(&self) -> Arc<Image> {
+        self.custom_avatar.clone().unwrap_or_else(vicinity_mark)
+    }
+
+    pub fn current_display_name(&self, cx: &App) -> String {
+        let typed = self.display_name.read(cx).value().trim().to_owned();
+        if !typed.is_empty() {
+            return typed;
+        }
+        self.user
+            .as_ref()
+            .and_then(|u| (!u.display_name.trim().is_empty()).then(|| u.display_name.clone()))
+            .unwrap_or_else(|| "Vicinity member".into())
+    }
+
+    pub fn current_username(&self, cx: &App) -> String {
+        let typed = self.username.read(cx).value().trim().to_owned();
+        if !typed.is_empty() {
+            return typed;
+        }
+        self.user
+            .as_ref()
+            .and_then(|u| (!u.username.trim().is_empty()).then(|| u.username.clone()))
+            .unwrap_or_else(|| "member".into())
     }
 }

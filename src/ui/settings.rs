@@ -4,7 +4,7 @@ use crate::ui::components::{
 };
 use crate::ui::shell::RightSummary;
 use crate::ui::theme::{AccentColor, MessageDensity, Palette, ThemePreference};
-use crate::ui::{AuthView, SettingsTab, vicinity_mark};
+use crate::ui::{AuthView, SettingsTab};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::Slider;
@@ -64,7 +64,6 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
     SearchEntry { title: "Theme & Accent colour", section: "Appearance", tab: SettingsTab::Appearance, keywords: "theme dark light system accent colour color violet cyan" },
     SearchEntry { title: "Message density, Text size & Language", section: "Appearance", tab: SettingsTab::Appearance, keywords: "density compact comfortable text size font reduce motion language" },
     SearchEntry { title: "Microphone, Speakers & Noise suppression", section: "Voice & Audio", tab: SettingsTab::VoiceAndAudio, keywords: "voice audio mic microphone speaker volume noise suppression push to talk" },
-    SearchEntry { title: "Community Plan & Victus Cloud", section: "Billing", tab: SettingsTab::Billing, keywords: "billing plan free nitro orbs subscription" },
 ];
 
 impl AuthView {
@@ -90,7 +89,6 @@ impl AuthView {
                     SettingsTab::Privacy => IconName::Shield,
                     SettingsTab::Appearance => IconName::Sun,
                     SettingsTab::VoiceAndAudio => IconName::Mic,
-                    SettingsTab::Billing => IconName::CreditCard,
                 };
                 div()
                     .id(("settings-nav", tab as usize))
@@ -145,7 +143,6 @@ impl AuthView {
             SettingsTab::Privacy => self.render_privacy_page(p, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance_page(p, cx).into_any_element(),
             SettingsTab::VoiceAndAudio => self.render_voice_page(p, cx).into_any_element(),
-            SettingsTab::Billing => self.render_billing_page(p, cx).into_any_element(),
         };
 
         let center = div()
@@ -209,7 +206,7 @@ impl AuthView {
             .child(page_content)
             .into_any_element();
 
-        let summary = self.settings_right_summary(p);
+        let summary = self.settings_right_summary(p, cx);
 
         self.render_app_shell("Settings", sidebar_items, center, summary, p, cx)
     }
@@ -287,13 +284,14 @@ impl AuthView {
             }))
     }
 
-    fn settings_right_summary(&self, p: Palette) -> RightSummary {
+    fn settings_right_summary(&self, p: Palette, cx: &App) -> RightSummary {
         match self.active_settings_tab {
             SettingsTab::MyProfile => {
-                let has_phone = self
-                    .user
-                    .as_ref()
-                    .is_some_and(|u| !u.phone.trim().is_empty());
+                let has_phone = !self.phone.read(cx).value().trim().is_empty()
+                    || self
+                        .user
+                        .as_ref()
+                        .is_some_and(|u| !u.phone.trim().is_empty());
                 let two_fa = self.security.authenticator_app;
                 let sessions = self.security.sessions.len();
                 RightSummary {
@@ -457,15 +455,6 @@ impl AuthView {
                     ],
                 }
             }
-            SettingsTab::Billing => RightSummary {
-                title: "Membership",
-                rows: vec![
-                    ("Plan", "Community Free".into(), p.status_green),
-                    ("Nitro / Orbs", "Never".into(), p.text_primary),
-                    ("Victus Cloud", "Connected".into(), p.status_green),
-                    ("Status", "Active".into(), p.status_green),
-                ],
-            },
         }
     }
 
@@ -494,25 +483,10 @@ impl AuthView {
     // PAGE 1: MY PROFILE (Account Settings) - Matches Image 5
     // -------------------------------------------------------------------------
     fn render_profile_page(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let user = self.user.as_ref();
-        let display_name = user
-            .map(|u| {
-                if u.display_name.trim().is_empty() {
-                    "Sophie Fortune".to_owned()
-                } else {
-                    u.display_name.clone()
-                }
-            })
-            .unwrap_or_else(|| "Sophie Fortune".into());
-        let username = user
-            .map(|u| {
-                if u.username.trim().is_empty() {
-                    "sophiefortune".to_owned()
-                } else {
-                    u.username.clone()
-                }
-            })
-            .unwrap_or_else(|| "sophiefortune".into());
+        let display_name = self.current_display_name(cx);
+        let username = self.current_username(cx);
+        let avatar_img = self.active_avatar();
+        let custom_banner = self.custom_banner.clone();
 
         let (b1, _b2, b3) = BANNER_PRESETS[self.banner_preset % BANNER_PRESETS.len()];
 
@@ -532,20 +506,75 @@ impl AuthView {
                         div()
                             .id("profile-banner")
                             .w_full()
-                            .h(px(74.))
+                            .h(px(82.))
                             .rounded(px(8.))
+                            .relative()
+                            .overflow_hidden()
                             .bg(linear_gradient(
                                 90.,
                                 linear_color_stop(rgb(b1), 0.),
                                 linear_color_stop(rgb(b3), 1.),
                             ))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.banner_preset = (view.banner_preset + 1) % BANNER_PRESETS.len();
-                                view.message = "Banner gradient updated. Save changes to apply.".into();
-                                view.message_is_error = false;
-                                cx.notify();
-                            })),
+                            .when_some(custom_banner.clone(), |el, banner_img| {
+                                el.child(
+                                    img(banner_img)
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(8.))
+                                    .bottom(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("upload-banner-btn")
+                                            .px(px(10.))
+                                            .py(px(4.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(0x1b1932))
+                                            .border_1()
+                                            .border_color(rgb(0x4b4776))
+                                            .text_size(p.fs(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(0x2d2952)))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.pick_banner_image(cx);
+                                            }))
+                                            .child("Upload banner"),
+                                    )
+                                    .when(custom_banner.is_some(), |el| {
+                                        el.child(
+                                            div()
+                                                .id("remove-banner-btn")
+                                                .px(px(9.))
+                                                .py(px(4.))
+                                                .rounded(px(6.))
+                                                .bg(rgb(0x1b1932))
+                                                .border_1()
+                                                .border_color(rgb(0x6b354b))
+                                                .text_size(p.fs(11.))
+                                                .text_color(rgb(p.status_red))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.custom_banner = None;
+                                                    view.custom_banner_path = None;
+                                                    view.save_local_profile(cx);
+                                                    view.message = "Banner reset to gradient.".into();
+                                                    view.message_is_error = false;
+                                                    cx.notify();
+                                                }))
+                                                .child("Reset"),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -572,7 +601,7 @@ impl AuthView {
                                             .justify_center()
                                             .child(svg_icon(IconName::User, 22., p.text_secondary))
                                     } else {
-                                        hex_avatar(42., vicinity_mark(), p)
+                                        hex_avatar(42., avatar_img, p)
                                     })
                                     .child(
                                         div()
@@ -605,12 +634,7 @@ impl AuthView {
                                         false,
                                         p,
                                         cx.listener(|view, _, _, cx| {
-                                            view.photo_removed = false;
-                                            view.banner_preset =
-                                                (view.banner_preset + 1) % BANNER_PRESETS.len();
-                                            view.message = "Profile avatar & banner accent updated.".into();
-                                            view.message_is_error = false;
-                                            cx.notify();
+                                            view.pick_avatar_image(cx);
                                         }),
                                     ))
                                     .child(secondary_btn(
@@ -618,7 +642,10 @@ impl AuthView {
                                         "Remove",
                                         p,
                                         cx.listener(|view, _, _, cx| {
+                                            view.custom_avatar = None;
+                                            view.custom_avatar_path = None;
                                             view.photo_removed = true;
+                                            view.save_local_profile(cx);
                                             view.message = "Custom photo removed.".into();
                                             view.message_is_error = false;
                                             cx.notify();
@@ -2247,31 +2274,62 @@ impl AuthView {
                         div()
                             .w_full()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap(px(8.))
                             .child(
                                 div()
-                                    .text_size(p.fs(12.))
-                                    .text_color(rgb(p.text_secondary))
-                                    .child(if v.mic_testing {
-                                        "Mic check active — speak to monitor input level"
-                                    } else {
-                                        "Check your microphone level locally"
-                                    }),
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(p.fs(12.))
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(if v.mic_testing {
+                                                "Mic check active — speak to monitor input level"
+                                            } else {
+                                                "Check your microphone level locally"
+                                            }),
+                                    )
+                                    .child(secondary_btn(
+                                        "mic-test-btn",
+                                        if v.mic_testing {
+                                            "Stop mic test"
+                                        } else {
+                                            "Test microphone"
+                                        },
+                                        p,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.voice.mic_testing = !view.voice.mic_testing;
+                                            cx.notify();
+                                        }),
+                                    )),
                             )
-                            .child(secondary_btn(
-                                "mic-test-btn",
-                                if v.mic_testing {
-                                    "Stop mic test"
-                                } else {
-                                    "Test microphone"
-                                },
-                                p,
-                                cx.listener(|view, _, _, cx| {
-                                    view.voice.mic_testing = !view.voice.mic_testing;
-                                    cx.notify();
-                                }),
-                            )),
+                            .when(v.mic_testing, |el| {
+                                let pct = (self.mic_rms.clamp(0.0, 1.0) * 100.0).max(4.0);
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(rgb(p.input_bg))
+                                        .border_1()
+                                        .border_color(rgb(p.input_border))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(pct / 100.0))
+                                                .rounded_full()
+                                                .bg(linear_gradient(
+                                                    90.,
+                                                    linear_color_stop(rgb(0x22d3ee), 0.),
+                                                    linear_color_stop(rgb(p.accent_secondary), 1.),
+                                                )),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -2310,75 +2368,6 @@ impl AuthView {
                             cx.notify();
                         }),
                     )),
-            )
-    }
-
-    // -------------------------------------------------------------------------
-    // PAGE 7: BILLING
-    // -------------------------------------------------------------------------
-    fn render_billing_page(&mut self, p: Palette, _cx: &mut Context<Self>) -> Div {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(p.row_gap())
-            .child(self.page_header(
-                "Billing",
-                "Vicinity is free forever — no tiers, no paywalls, no clutter.",
-                p,
-            ))
-            .child(
-                card(p)
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(card_title("Vicinity Community Plan", p))
-                                    .child(
-                                        div()
-                                            .text_size(p.fs(12.))
-                                            .text_color(rgb(p.text_muted))
-                                            .child("No Shop. No Orbs. No Nitro. Just community."),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px(px(12.))
-                                    .py(px(5.))
-                                    .rounded_full()
-                                    .bg(rgb(0x1e3836))
-                                    .border_1()
-                                    .border_color(rgb(p.status_green))
-                                    .text_size(p.fs(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.status_green))
-                                    .child("Free Forever"),
-                            ),
-                    )
-                    .child(divider(p))
-                    .child(
-                        div()
-                            .text_size(p.fs(12.5))
-                            .text_color(rgb(p.text_secondary))
-                            .child("HD audio, custom banners, unlimited community channels, and profile customization are all unlocked for every member."),
-                    ),
-            )
-            .child(
-                card(p)
-                    .child(card_title("Payment methods", p))
-                    .child(
-                        div()
-                            .text_size(p.fs(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child("No credit card or billing method is required to use Vicinity."),
-                    ),
             )
     }
 

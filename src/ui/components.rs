@@ -1,3 +1,4 @@
+use crate::ui::mic::WAVEFORM_BARS;
 use crate::ui::theme::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -417,59 +418,80 @@ pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
         )
 }
 
-pub fn audio_waveform(muted: bool, deafened: bool, p: Palette) -> Div {
-    // 26 mirrored waveform bars transitioning blue -> cyan -> amber -> coral -> magenta -> violet
-    const BAR_SPEC: &[(f32, u32)] = &[
-        (6., 0x4f6bed),
-        (10., 0x4d7df2),
-        (15., 0x469af5),
-        (9., 0x3ec2f5),
-        (20., 0x42d6ea),
-        (14., 0x6ce3c6),
-        (8., 0x9de69e),
-        (24., 0xd4dc6a),
-        (18., 0xf5c851),
-        (12., 0xf7b047),
-        (28., 0xf9934c),
-        (34., 0xf9745d),
-        (22., 0xf55d7a),
-        (30., 0xed4d99),
-        (20., 0xd948bd),
-        (14., 0xc249d9),
-        (26., 0xa94ceb),
-        (18., 0x8e53f5),
-        (10., 0x775cf5),
-        (22., 0x6a67ed),
-        (14., 0x7b6be6),
-        (9., 0x916ce0),
-        (16., 0xa266d6),
-        (11., 0x8756c7),
-        (7., 0x6747a8),
-        (5., 0x523b8f),
+pub fn audio_waveform(
+    muted: bool,
+    deafened: bool,
+    levels: &[f32; WAVEFORM_BARS],
+    p: Palette,
+) -> Div {
+    // 28 spectrum bars transitioning blue -> cyan -> gold -> coral -> magenta -> violet
+    const BAR_META: &[(f32, u32)] = &[
+        (0.28, 0x4b5cc4),
+        (0.38, 0x4f6bed),
+        (0.50, 0x4d7df2),
+        (0.36, 0x469af5),
+        (0.68, 0x3ec2f5),
+        (0.52, 0x42d6ea),
+        (0.38, 0x6ce3c6),
+        (0.76, 0x9de69e),
+        (0.60, 0xd4dc6a),
+        (0.45, 0xf5c851),
+        (0.86, 0xf7b047),
+        (1.00, 0xf9934c),
+        (0.72, 0xf9745d),
+        (0.92, 0xf55d7a),
+        (0.64, 0xed4d99),
+        (0.48, 0xd948bd),
+        (0.82, 0xc249d9),
+        (0.62, 0xa94ceb),
+        (0.42, 0x8e53f5),
+        (0.74, 0x775cf5),
+        (0.52, 0x6a67ed),
+        (0.38, 0x7b6be6),
+        (0.58, 0x916ce0),
+        (0.44, 0xa266d6),
+        (0.34, 0x8756c7),
+        (0.26, 0x6747a8),
+        (0.20, 0x523b8f),
+        (0.16, 0x443278),
     ];
 
     let active = !muted && !deafened && !p.reduce_motion;
     div()
         .w_full()
-        .h(px(58.))
+        .h(px(62.))
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .gap(px(4.))
-        .px(px(12.))
+        .px(px(14.))
         .bg(linear_gradient(
             90.,
             linear_color_stop(rgb(p.waveform_left), 0.),
             linear_color_stop(rgb(p.waveform_right), 1.),
         ))
-        .border_t_1()
-        .border_color(rgb(0x4b3c75))
-        .children(BAR_SPEC.iter().map(|&(h, color)| {
-            let bar_h = if active { h } else { 4. };
+        .children(BAR_META.iter().enumerate().map(|(i, &(shape, color))| {
+            let level = levels.get(i).copied().unwrap_or(0.0);
+            let bar_h = if active {
+                // Resting silhouette 4..10px + live mic excursion up to 38px
+                (4. + shape * 5. + level * 30. * (0.45 + shape * 0.55)).min(40.)
+            } else {
+                4.
+            };
             div()
                 .w(px(3.))
                 .h(px(bar_h))
                 .rounded_full()
                 .bg(rgb(if active { color } else { 0x5a577d }))
         }))
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .w(px(16.))
+                .h(px(3.))
+                .rounded_t_full()
+                .bg(rgb(0x6b569c)),
+        )
 }
