@@ -1,342 +1,590 @@
-use eframe::egui::{self, Color32, RichText, ScrollArea, Stroke, Vec2};
-use std::sync::mpsc::{self, Receiver};
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-const API_URL: &str = "http://127.0.0.1:8787";
+mod i18n;
 
-const INK: Color32 = Color32::from_rgb(23, 19, 31);
-const PURPLE: Color32 = Color32::from_rgb(91, 42, 203);
-const PAPER: Color32 = Color32::from_rgb(245, 241, 255);
-const YELLOW: Color32 = Color32::from_rgb(244, 200, 75);
-const MUTED: Color32 = Color32::from_rgb(104, 97, 111);
-const LINE: Color32 = Color32::from_rgb(232, 225, 242);
+use gpui_kit::component::Disableable;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    input::{Input, InputState},
+};
+use gpui_kit::*;
+use i18n::I18n;
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
 
-struct ChatMessage {
-    author: &'static str,
-    initial: &'static str,
-    body: String,
-    time: &'static str,
-    avatar: Color32,
+// The EXE talks to the public HTTPS API. It never contains PostgreSQL
+// credentials and never connects directly to the database.
+const API_BASE_URL: &str = match option_env!("VICINITY_API_URL") {
+    Some(value) => value,
+    None => "https://api.victuscloud.com",
+};
+
+const PURPLE: u32 = 0x5b2acb;
+const PURPLE_DARK: u32 = 0x39208d;
+const LAVENDER: u32 = 0xf7f4ff;
+const INK: u32 = 0x211b2d;
+const MUTED: u32 = 0x746d80;
+const LINE: u32 = 0xe9e3f2;
+const WHITE: u32 = 0xffffff;
+const GREEN: u32 = 0x228b69;
+const RED: u32 = 0xb14355;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthMode {
+    Login,
+    Signup,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum AuthMode { Login, Signup }
-
-#[derive(serde::Serialize)]
-struct SignupPayload { email: String, password: String, country: String, terms_accepted: bool }
-
-#[derive(serde::Serialize)]
-struct LoginPayload { email: String, password: String }
-
-struct VicinityApp {
-    channel: String,
-    draft: String,
-    messages: Vec<ChatMessage>,
-    mark: Option<egui::TextureHandle>,
-    wordmark: Option<egui::TextureHandle>,
-    auth_mode: AuthMode,
-    auth_email: String,
-    auth_password: String,
-    auth_confirm_password: String,
-    auth_country: String,
-    auth_terms: bool,
-    auth_show_password: bool,
-    auth_message: String,
-    authenticated: bool,
-    auth_pending: bool,
-    auth_token: Option<String>,
-    auth_receiver: Option<Receiver<Result<String, String>>>,
-    auth_background: Option<egui::TextureHandle>,
-    mobile_auth_background: Option<egui::TextureHandle>,
+#[derive(Clone, Serialize)]
+struct SignupPayload {
+    email: String,
+    password: String,
+    country: String,
+    terms_accepted: bool,
 }
 
-impl Default for VicinityApp {
-    fn default() -> Self {
-        Self::default_without_branding()
-    }
+#[derive(Clone, Serialize)]
+struct LoginPayload {
+    email: String,
+    password: String,
 }
 
-impl VicinityApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut app = Self::default_without_branding();
-        app.mark = Some(Self::load_logo(&cc.egui_ctx, include_bytes!("../assets/vicinity-mark.png"), "vicinity-mark"));
-        app.wordmark = Some(Self::load_logo(&cc.egui_ctx, include_bytes!("../assets/vicinity-wordmark.png"), "vicinity-wordmark"));
-        app.auth_background = Some(Self::load_logo(&cc.egui_ctx, include_bytes!("../assets/vicinity-auth-background.png"), "vicinity-auth-background"));
-        app.mobile_auth_background = Some(Self::load_logo(&cc.egui_ctx, include_bytes!("../assets/vicinity-mobile-auth-background.png"), "vicinity-mobile-auth-background"));
-        app
-    }
+#[derive(Clone, Deserialize)]
+struct PublicUser {
+    email: String,
+    country: String,
+}
 
-    fn load_logo(ctx: &egui::Context, bytes: &[u8], name: &str) -> egui::TextureHandle {
-        let image = image::load_from_memory(bytes).expect("embedded Vicinity logo should be valid PNG").to_rgba8();
-        let size = [image.width() as usize, image.height() as usize];
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-        ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR)
-    }
+#[derive(Clone, Deserialize)]
+struct AuthResponse {
+    token: String,
+    user: PublicUser,
+}
 
-    fn default_without_branding() -> Self {
+struct AuthView {
+    copy: I18n,
+    mode: AuthMode,
+    email: Entity<InputState>,
+    password: Entity<InputState>,
+    confirm_password: Entity<InputState>,
+    country: Entity<InputState>,
+    terms_accepted: bool,
+    busy: bool,
+    message: String,
+    message_is_error: bool,
+    user: Option<PublicUser>,
+    session_token: Option<String>,
+    auth_task: Option<Task<()>>,
+}
+
+impl AuthView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            channel: "general".into(),
-            draft: String::new(),
-            messages: vec![
-                ChatMessage { author: "Nisha", initial: "N", body: "Welcome to Vicinity — the start of the Victus Community.".into(), time: "10:02 AM", avatar: Color32::from_rgb(153, 102, 204) },
-                ChatMessage { author: "Arhan", initial: "A", body: "I’m building this community space from the ground up. Share your ideas here.".into(), time: "10:04 AM", avatar: Color32::from_rgb(58, 175, 122) },
-                ChatMessage { author: "Ravi", initial: "R", body: "The new layout is looking great. The channel switching feels smooth.".into(), time: "10:06 AM", avatar: Color32::from_rgb(210, 125, 76) },
-            ],
-            mark: None,
-            wordmark: None,
-            auth_mode: AuthMode::Login,
-            auth_email: String::new(),
-            auth_password: String::new(),
-            auth_confirm_password: String::new(),
-            auth_country: "Select your country".into(),
-            auth_terms: false,
-            auth_show_password: false,
-            auth_message: String::new(),
-            authenticated: false,
-            auth_pending: false,
-            auth_token: None,
-            auth_receiver: None,
-            auth_background: None,
-            mobile_auth_background: None,
+            copy: I18n::english(),
+            mode: AuthMode::Login,
+            email: cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com")),
+            password: cx.new(|cx| InputState::new(window, cx).placeholder("At least 8 characters")),
+            confirm_password: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Repeat your password")),
+            country: cx.new(|cx| InputState::new(window, cx).placeholder("India")),
+            terms_accepted: false,
+            busy: false,
+            message: String::new(),
+            message_is_error: true,
+            user: None,
+            session_token: None,
+            auth_task: None,
         }
     }
 
-    fn avatar(ui: &mut egui::Ui, initial: &str, color: Color32) {
-        egui::Frame::default().fill(color).rounding(18.0).show(ui, |ui| {
-            ui.allocate_ui_with_layout(Vec2::splat(36.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                ui.label(RichText::new(initial).color(Color32::WHITE).strong());
-            });
-        });
+    fn field(label: String, state: &Entity<InputState>, password: bool) -> impl IntoElement {
+        let input = Input::new(state).appearance(false).bordered(false).w_full();
+        let input = if password { input.mask_toggle() } else { input };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().text_color(rgb(INK)).child(label))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(48.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(WHITE))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded_lg()
+                    .child(input),
+            )
     }
 
-    fn sidebar_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-        let fill = if active { PURPLE } else { Color32::WHITE };
-        let text = if active { Color32::WHITE } else { INK };
-        ui.add_sized([42.0, 42.0], egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).rounding(14.0))
+    fn set_message(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        self.message = message.into();
+        self.message_is_error = is_error;
+        cx.notify();
     }
 
-    fn channel_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-        let fill = if selected { Color32::from_rgb(237, 230, 252) } else { Color32::TRANSPARENT };
-        let color = if selected { INK } else { MUTED };
-        ui.add_sized([210.0, 34.0], egui::Button::new(RichText::new(format!("#  {label}")).color(color)).fill(fill).rounding(8.0))
+    fn switch_mode(&mut self, cx: &mut Context<Self>) {
+        self.mode = match self.mode {
+            AuthMode::Login => AuthMode::Signup,
+            AuthMode::Signup => AuthMode::Login,
+        };
+        self.message.clear();
+        self.terms_accepted = false;
+        cx.notify();
     }
 
-    fn show_auth(&mut self, ctx: &egui::Context) {
-        if let Some(receiver) = &self.auth_receiver {
-            if let Ok(result) = receiver.try_recv() {
-                self.auth_pending = false;
-                self.auth_receiver = None;
-                match result { Ok(token) => { self.auth_token = Some(token); self.authenticated = true; self.auth_message.clear(); }, Err(error) => self.auth_message = error }
-            }
-        }
-        egui::CentralPanel::default().frame(egui::Frame::default()).show(ctx, |ui| {
-            let background_rect = ui.max_rect();
-            let use_mobile_background = background_rect.width() < 760.0;
-            let selected_background = if use_mobile_background { self.mobile_auth_background.as_ref() } else { self.auth_background.as_ref() };
-            if let Some(background) = selected_background {
-                ui.painter().image(background.id(), background_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(background_rect), |ui| {
-                ui.columns(2, |columns| {
-                let left = &mut columns[0];
-                left.set_min_width(430.0);
-                egui::Frame::default().fill(PURPLE).inner_margin(48.0).show(left, |ui| {
-                    ui.vertical_centered(|ui| {
-                        if let Some(mark) = &self.mark { ui.image((mark.id(), Vec2::splat(104.0))); }
-                        ui.add_space(22.0);
-                        ui.heading(RichText::new("Your people. Your place. Your vicinity.").size(30.0).color(Color32::WHITE).strong());
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("A calmer community space for the Victus Cloud ecosystem.").size(16.0).color(Color32::from_rgb(235, 228, 255)));
-                        ui.add_space(42.0);
-                        ui.label(RichText::new("No Shop. No Orbs. No Nitro. Just community.").color(YELLOW).strong());
-                    });
-                });
-
-                let right = &mut columns[1];
-                egui::Frame::default().inner_margin(48.0).show(right, |ui| {
-                    ui.set_max_width(480.0);
-                    ui.vertical(|ui| {
-                        ui.heading(RichText::new(if self.auth_mode == AuthMode::Login { "Welcome back" } else { "Create your Vicinity account" }).size(28.0).strong());
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(if self.auth_mode == AuthMode::Login { "Sign in to continue to Vicinity." } else { "Join the community with a few details." }).color(MUTED));
-                        ui.add_space(24.0);
-
-                        ui.label(RichText::new("Email address").strong());
-                        ui.add(egui::TextEdit::singleline(&mut self.auth_email).desired_width(f32::INFINITY).hint_text("you@example.com"));
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| { ui.label(RichText::new("Password").strong()); if ui.small_button(if self.auth_show_password { "Hide" } else { "Show" }).clicked() { self.auth_show_password = !self.auth_show_password; } });
-                        ui.add(egui::TextEdit::singleline(&mut self.auth_password).password(!self.auth_show_password).desired_width(f32::INFINITY).hint_text("At least 8 characters"));
-
-                        if self.auth_mode == AuthMode::Signup {
-                            ui.add_space(12.0);
-                            ui.label(RichText::new("Country").strong());
-                            egui::ComboBox::from_id_salt("country").selected_text(&self.auth_country).show_ui(ui, |ui| { for country in ["India", "Singapore", "United States", "United Kingdom", "Australia", "Other"] { ui.selectable_value(&mut self.auth_country, country.into(), country); } });
-                            ui.add_space(12.0);
-                            ui.label(RichText::new("Confirm password").strong());
-                            ui.add(egui::TextEdit::singleline(&mut self.auth_confirm_password).password(!self.auth_show_password).desired_width(f32::INFINITY));
-                            let strength = self.auth_password.chars().count().min(16) as f32 / 16.0;
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(format!("Password strength: {}", if strength < 0.5 { "weak" } else if strength < 0.8 { "good" } else { "strong" })).color(if strength < 0.5 { Color32::from_rgb(180, 65, 65) } else { PURPLE }));
-                            ui.add(egui::ProgressBar::new(strength).desired_width(f32::INFINITY));
-                            ui.checkbox(&mut self.auth_terms, "I agree to the Vicinity Terms and Privacy Policy");
-                        }
-
-                        if !self.auth_message.is_empty() { ui.label(RichText::new(&self.auth_message).color(Color32::from_rgb(180, 65, 65))); }
-                        ui.add_space(14.0);
-                        let action = if self.auth_pending { "Connecting…" } else if self.auth_mode == AuthMode::Login { "Sign in" } else { "Create account" };
-                        if ui.add_enabled_ui(!self.auth_pending, |ui| ui.add_sized([ui.available_width(), 48.0], egui::Button::new(RichText::new(action).color(Color32::WHITE).strong()).fill(PURPLE).rounding(12.0))).inner.clicked() {
-                            self.auth_message.clear();
-                            if !self.auth_email.contains('@') { self.auth_message = "Enter a valid email address.".into(); }
-                            else if self.auth_password.chars().count() < 8 { self.auth_message = "Password must contain at least 8 characters.".into(); }
-                            else if self.auth_mode == AuthMode::Signup && self.auth_country == "Select your country" { self.auth_message = "Select your country.".into(); }
-                            else if self.auth_mode == AuthMode::Signup && self.auth_password != self.auth_confirm_password { self.auth_message = "Passwords do not match.".into(); }
-                            else if self.auth_mode == AuthMode::Signup && !self.auth_terms { self.auth_message = "Accept the Terms and Privacy Policy to continue.".into(); }
-                            else { self.begin_auth_request(); }
-                        }
-                        ui.add_space(18.0);
-                        let switch_text = if self.auth_mode == AuthMode::Login { "New to Vicinity? Create an account" } else { "Already have an account? Sign in" };
-                        if ui.link(switch_text).clicked() { self.auth_mode = if self.auth_mode == AuthMode::Login { AuthMode::Signup } else { AuthMode::Login }; self.auth_message.clear(); }
-                    });
-                });
-                });
-            });
-        });
-    }
-
-    fn begin_auth_request(&mut self) {
-        let (sender, receiver) = mpsc::channel();
-        self.auth_pending = true;
-        self.auth_receiver = Some(receiver);
-        let mode = self.auth_mode;
-        let email = self.auth_email.trim().to_owned();
-        let password = self.auth_password.clone();
-        let country = self.auth_country.clone();
-        std::thread::spawn(move || {
-            let client = reqwest::blocking::Client::new();
-            let result = if mode == AuthMode::Login {
-                client.post(format!("{API_URL}/api/auth/login")).json(&LoginPayload { email, password }).send()
-            } else {
-                client.post(format!("{API_URL}/api/auth/signup")).json(&SignupPayload { email, password, country, terms_accepted: true }).send()
-            };
-            let outcome = match result {
-                Ok(response) => { let success = response.status().is_success(); let body = response.text().unwrap_or_default(); if success { serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|json| json.get("token").and_then(|token| token.as_str()).map(str::to_owned)).ok_or_else(|| "Server returned an invalid authentication response.".into()) } else { Err(serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|json| json.get("error").and_then(|error| error.as_str()).map(str::to_owned)).unwrap_or_else(|| "Authentication failed. Check the server and try again.".into())) } }
-                Err(error) => Err(format!("Could not reach Vicinity server: {error}")),
-            };
-            let _ = sender.send(outcome);
-        });
-    }
-}
-
-impl eframe::App for VicinityApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut style = (*ctx.style()).clone();
-        style.visuals.dark_mode = false;
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.window_fill = Color32::WHITE;
-        style.visuals.panel_fill = Color32::WHITE;
-        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        ctx.set_style(style);
-
-        if !self.authenticated {
-            self.show_auth(ctx);
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
             return;
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::default().fill(Color32::WHITE)).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_width(74.0);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(18.0);
-                    if let Some(mark) = &self.mark { ui.image((mark.id(), Vec2::splat(42.0))); }
-                    ui.add_space(16.0);
-                    ui.separator();
-                    ui.add_space(10.0);
-                    Self::sidebar_button(ui, "G", false);
-                    Self::sidebar_button(ui, "S", false);
-                    Self::sidebar_button(ui, "+", false);
-                });
+        let email = self
+            .email
+            .read(cx)
+            .value()
+            .to_string()
+            .trim()
+            .to_lowercase();
+        let password = self.password.read(cx).value().to_string();
+        let confirm_password = self.confirm_password.read(cx).value().to_string();
+        let country = self.country.read(cx).value().to_string().trim().to_owned();
 
-                egui::Frame::default().fill(PAPER).inner_margin(16.0).show(ui, |ui| {
-                    ui.set_width(238.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(wordmark) = &self.wordmark { ui.image((wordmark.id(), Vec2::new(148.0, 52.0))); }
-                            ui.label(RichText::new("⌄").color(MUTED));
-                        });
-                        ui.add_space(20.0);
-                        ui.label(RichText::new("TEXT CHANNELS  +").size(11.0).color(MUTED).strong());
-                        ui.add_space(6.0);
-                        for name in ["general", "announcements", "development"] {
-                            if Self::channel_button(ui, name, self.channel == name).clicked() {
-                                self.channel = name.into();
-                            }
-                        }
-                        ui.add_space(18.0);
-                        ui.label(RichText::new("VOICE CHANNELS  +").size(11.0).color(MUTED).strong());
-                        ui.add_space(6.0);
-                        Self::channel_button(ui, "Lounge", false);
-                        Self::channel_button(ui, "Gaming", false);
-                        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                            ui.separator();
-                            ui.horizontal(|ui| { Self::avatar(ui, "A", Color32::from_rgb(58, 175, 122)); ui.vertical(|ui| { ui.label(RichText::new("Arhan").strong()); ui.label(RichText::new("Online").size(11.0).color(MUTED)); }); });
-                        });
-                    });
-                });
+        if !email.contains('@') || !email.contains('.') {
+            self.set_message("Enter a valid email address.", true, cx);
+            return;
+        }
+        if password.chars().count() < 8 {
+            self.set_message(
+                "Your password must contain at least 8 characters.",
+                true,
+                cx,
+            );
+            return;
+        }
+        if self.mode == AuthMode::Signup && country.is_empty() {
+            self.set_message("Tell us which country you are in.", true, cx);
+            return;
+        }
+        if self.mode == AuthMode::Signup && password != confirm_password {
+            self.set_message("The passwords do not match.", true, cx);
+            return;
+        }
+        if self.mode == AuthMode::Signup && !self.terms_accepted {
+            self.set_message("Accept the Terms and Privacy Policy to continue.", true, cx);
+            return;
+        }
 
-                ui.vertical(|ui| {
-                    ui.set_min_width(520.0);
-                    ui.set_width(ui.available_width() - 250.0);
-                    egui::Frame::default().stroke(Stroke::new(1.0_f32, LINE)).inner_margin(18.0).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("#").size(24.0).color(MUTED));
-                            ui.heading(RichText::new(&self.channel).size(18.0));
-                            ui.label(RichText::new("A place for everyone").color(MUTED));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("Search   ♧   ♙").color(MUTED)); });
-                        });
-                        ui.separator();
-                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            for message in &self.messages {
-                                ui.horizontal(|ui| {
-                                    Self::avatar(ui, message.initial, message.avatar);
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| { ui.label(RichText::new(message.author).strong()); ui.label(RichText::new(message.time).size(11.0).color(MUTED)); });
-                                        ui.label(&message.body);
-                                    });
-                                });
-                                ui.add_space(10.0);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.add_sized([ui.available_width() - 62.0, 44.0], egui::TextEdit::singleline(&mut self.draft).hint_text(format!("Message #{}", self.channel)));
-                            if ui.add_sized([54.0, 44.0], egui::Button::new(RichText::new("Send").color(Color32::WHITE).strong()).fill(PURPLE).rounding(12.0)).clicked() && !self.draft.trim().is_empty() {
-                                let body = self.draft.trim().to_owned();
-                                self.messages.push(ChatMessage { author: "Arhan", initial: "A", body, time: "now", avatar: Color32::from_rgb(58, 175, 122) });
-                                self.draft.clear();
-                            }
-                        });
-                    });
-                });
+        let mode = self.mode;
+        let terms_accepted = self.terms_accepted;
+        self.busy = true;
+        self.message = "Connecting securely to Vicinity…".into();
+        self.message_is_error = false;
+        cx.notify();
 
-                egui::Frame::default().fill(PAPER).inner_margin(16.0).show(ui, |ui| {
-                    ui.set_width(220.0);
-                    ui.heading(RichText::new("ONLINE — 3").size(11.0).color(MUTED));
-                    ui.add_space(10.0);
-                    for (name, initial, note, color) in [("Arhan", "A", "Building Victus", Color32::from_rgb(58, 175, 122)), ("Nisha", "N", "Listening", Color32::from_rgb(153, 102, 204)), ("Ravi", "R", "Playing a game", Color32::from_rgb(210, 125, 76))] {
-                        ui.horizontal(|ui| { Self::avatar(ui, initial, color); ui.vertical(|ui| { ui.label(RichText::new(name).strong()); ui.label(RichText::new(note).size(11.0).color(MUTED)); }); });
-                        ui.add_space(8.0);
+        self.auth_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    request_auth(mode, email, password, country, terms_accepted)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.busy = false;
+                view.auth_task = None;
+                match result {
+                    Ok(response) => {
+                        view.session_token = Some(response.token);
+                        view.user = Some(response.user);
+                        view.message = "You’re signed in. Welcome to Vicinity.".into();
+                        view.message_is_error = false;
                     }
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("●  VICINITY").size(11.0).color(YELLOW).strong());
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("A calm, capable community space for the Victus Cloud ecosystem.").color(MUTED));
-                    ui.add_space(18.0);
-                    ui.add(egui::Label::new(RichText::new("v0.1.0").size(11.0).color(MUTED)));
-                });
+                    Err(error) => {
+                        view.message = error;
+                        view.message_is_error = true;
+                    }
+                }
+                cx.notify();
             });
-        });
+        }));
+    }
+
+    fn render_auth(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_signup = self.mode == AuthMode::Signup;
+        let heading = if is_signup {
+            self.copy.text("auth-signup-heading")
+        } else {
+            self.copy.text("auth-login-heading")
+        };
+        let subtitle = if is_signup {
+            self.copy.text("auth-signup-subtitle")
+        } else {
+            self.copy.text("auth-login-subtitle")
+        };
+        let action_label = if self.busy {
+            self.copy.text("auth-connecting")
+        } else if is_signup {
+            self.copy.text("auth-create-account")
+        } else {
+            self.copy.text("auth-sign-in")
+        };
+        let switch_label = if is_signup {
+            self.copy.text("auth-signup-switch")
+        } else {
+            self.copy.text("auth-login-switch")
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .bg(rgb(LAVENDER))
+            .child(
+                div()
+                    .w(px(390.))
+                    .h_full()
+                    .p(px(44.))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .bg(rgb(PURPLE_DARK))
+                    .text_color(rgb(WHITE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(52.))
+                                    .h(px(52.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgb(WHITE))
+                                    .rounded_xl()
+                                    .text_size(px(28.))
+                                    .text_color(rgb(PURPLE))
+                                    .child("V"),
+                            )
+                            .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child("Vicinity")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(div().text_size(px(32.)).font_weight(FontWeight::BOLD).child("Your people.\nYour place.\nYour vicinity."))
+                            .child(div().text_size(px(16.)).text_color(rgb(0xe6ddff)).child("A community space built around belonging, conversation, and the Victus Cloud journey."))
+                            .child(
+                                div()
+                                    .mt_4()
+                                    .px_3()
+                                    .py_2()
+                                    .w(px(270.))
+                                    .bg(rgb(0x4d2fa7))
+                                    .rounded_lg()
+                                    .text_sm()
+                                    .text_color(rgb(0xffdf7b))
+                                    .child("No Shop. No Orbs. No Nitro. Just community."),
+                            ),
+                    )
+                    .child(div().text_sm().text_color(rgb(0xcfc2f4)).child("© 2026 Victus Cloud · Vicinity")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(32.))
+                    .child(
+                        div()
+                            .w(px(520.))
+                            .max_w_full()
+                            .p(px(44.))
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded_xl()
+                            .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(heading))
+                            .child(div().text_size(px(15.)).text_color(rgb(MUTED)).child(subtitle))
+                            .child(div().h(px(8.)))
+                            .child(Self::field(self.copy.text("auth-email"), &self.email, false))
+                            .child(Self::field(self.copy.text("auth-password"), &self.password, true))
+                            .children(if is_signup {
+                                Some(Self::field(self.copy.text("auth-confirm-password"), &self.confirm_password, true))
+                            } else {
+                                None
+                            })
+                            .children(if is_signup {
+                                Some(Self::field(self.copy.text("auth-country"), &self.country, false))
+                            } else {
+                                None
+                            })
+                            .children(if is_signup {
+                                Some(
+                                    Checkbox::new("terms")
+                                        .label(self.copy.text("auth-terms"))
+                                        .checked(self.terms_accepted)
+                                        .on_change(cx.listener(|view, checked, _, cx| {
+                                            view.terms_accepted = *checked;
+                                            cx.notify();
+                                        })),
+                                )
+                            } else {
+                                None
+                            })
+                            .children(if self.message.is_empty() {
+                                None
+                            } else {
+                                Some(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(if self.message_is_error { RED } else { GREEN }))
+                                        .child(self.message.clone()),
+                                )
+                            })
+                            .child(
+                                Button::new("submit-auth")
+                                    .primary()
+                                    .label(action_label)
+                                    .disabled(self.busy)
+                                    .w_full()
+                                    .h(px(46.))
+                                    .on_click(cx.listener(|view, _, _, cx| view.submit(cx))),
+                            )
+                            .child(
+                                Button::new("switch-auth")
+                                    .text()
+                                    .label(switch_label)
+                                    .w_full()
+                                    .on_click(cx.listener(|view, _, _, cx| view.switch_mode(cx))),
+                            )
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} · {}", self.copy.text("auth-secure-connection"), API_BASE_URL))),
+                    ),
+            )
+    }
+
+    fn render_workspace(&mut self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let user = self.user.as_ref();
+        let email = user
+            .map(|user| user.email.clone())
+            .unwrap_or_else(|| "member".into());
+        let country = user
+            .map(|user| user.country.clone())
+            .unwrap_or_else(|| "Unknown".into());
+
+        div()
+            .size_full()
+            .flex()
+            .bg(rgb(WHITE))
+            .child(
+                div()
+                    .w(px(78.))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .py(px(22.))
+                    .bg(rgb(PURPLE_DARK))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .h(px(42.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(WHITE))
+                            .rounded_xl()
+                            .text_size(px(22.))
+                            .text_color(rgb(PURPLE))
+                            .child("V"),
+                    )
+                    .child(div().h(px(1.)).w(px(36.)).bg(rgb(0x6247b6)))
+                    .children(["⌂", "◉", "+"].into_iter().map(|icon| {
+                        div()
+                            .w(px(42.))
+                            .h(px(42.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(0x4d2fa7))
+                            .rounded_xl()
+                            .text_size(px(18.))
+                            .text_color(rgb(WHITE))
+                            .child(icon)
+                    })),
+            )
+            .child(
+                div()
+                    .w(px(245.))
+                    .h_full()
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .bg(rgb(LAVENDER))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(INK))
+                            .child("Vicinity"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(MUTED))
+                            .child("TEXT CHANNELS"),
+                    )
+                    .children(
+                        ["general", "announcements", "development"]
+                            .into_iter()
+                            .map(|name| {
+                                div()
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .text_color(rgb(if name == "general" { PURPLE } else { MUTED }))
+                                    .bg(rgb(if name == "general" {
+                                        0xebe4ff
+                                    } else {
+                                        LAVENDER
+                                    }))
+                                    .child(format!("#  {name}"))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt_auto()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(INK))
+                                    .child(email),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("Online · {country}")),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .p(px(32.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(INK))
+                            .child("Welcome to Vicinity"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Your account is connected to the Vicinity service."),
+                    )
+                    .child(
+                        div()
+                            .mt_4()
+                            .p(px(24.))
+                            .bg(rgb(LAVENDER))
+                            .rounded_xl()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(INK))
+                                    .child("Your community starts here"),
+                            ),
+                    ),
+            )
     }
 }
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Vicinity — Victus Community").with_inner_size([1320.0, 820.0]), ..Default::default() };
-    eframe::run_native("Vicinity", options, Box::new(|cc| Ok(Box::new(VicinityApp::new(cc)))))
+impl Render for AuthView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.user.is_some() {
+            self.render_workspace(cx).into_any_element()
+        } else {
+            self.render_auth(cx).into_any_element()
+        }
+    }
+}
+
+fn request_auth(
+    mode: AuthMode,
+    email: String,
+    password: String,
+    country: String,
+    terms_accepted: bool,
+) -> Result<AuthResponse, String> {
+    let client = Client::builder()
+        .https_only(true)
+        .build()
+        .map_err(|error| format!("Could not initialize secure networking: {error}"))?;
+    let response = match mode {
+        AuthMode::Login => client
+            .post(format!("{API_BASE_URL}/api/auth/login"))
+            .json(&LoginPayload { email, password })
+            .send(),
+        AuthMode::Signup => client
+            .post(format!("{API_BASE_URL}/api/auth/signup"))
+            .json(&SignupPayload {
+                email,
+                password,
+                country,
+                terms_accepted,
+            })
+            .send(),
+    }
+    .map_err(|error| format!("Could not reach Vicinity securely: {error}"))?;
+
+    let status = response.status();
+    let body = response.text().unwrap_or_default();
+    if !status.is_success() {
+        return Err(serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|json| {
+                json.get("error")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Authentication failed. Please try again.".into()));
+    }
+
+    serde_json::from_str::<AuthResponse>(&body)
+        .map_err(|_| "Vicinity returned an invalid authentication response.".into())
+}
+
+fn main() {
+    application().with_assets(assets::Assets).run(|cx| {
+        init(cx);
+        open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| AuthView::new(window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
 }

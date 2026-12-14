@@ -21,6 +21,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build Vicinity
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          VICINITY_API_URL: https://api.victuscloud.com
         run: cargo build --release --bin vicinity
       - name: Package desktop app
         shell: pwsh
@@ -34,39 +37,3 @@ jobs:
         with:
           name: vicinity-windows
           path: dist/Vicinity-Windows.zip
-
-  mobile-android:
-    name: Android APK
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Install Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: >-
-            platform-tools
-            platforms;android-30
-            platforms;android-35
-            build-tools;35.0.0
-            ndk;27.2.12479018
-      - name: Install Rust and Android target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-      - name: Build Vicinity APK
-        run: cargo apk build --release --target aarch64-linux-android
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: vicinity-android
-          path: target/release/apk/*.apk
