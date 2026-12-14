@@ -43,6 +43,64 @@ pub fn embedded_png(bytes: &'static [u8]) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
 }
 
+pub fn embedded_svg(bytes: &'static [u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
+}
+
+pub fn figma_logo_top() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/logo-top.png")))
+        .clone()
+}
+
+pub fn figma_orb1() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/orb1.png")))
+        .clone()
+}
+
+pub fn figma_orb2() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/orb2.png")))
+        .clone()
+}
+
+pub fn figma_orb3() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_png(include_bytes!("../../assets/figma/orb3.png")))
+        .clone()
+}
+
+pub fn figma_explore() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/explore.svg")))
+        .clone()
+}
+
+pub fn figma_logo_add() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/logo-add.svg")))
+        .clone()
+}
+
+pub fn figma_selected_effects() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/selected-effects.svg")))
+        .clone()
+}
+
+pub fn figma_selected_pill() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/selected-pill.svg")))
+        .clone()
+}
+
+pub fn figma_mic_hex() -> Arc<Image> {
+    static IMG: OnceLock<Arc<Image>> = OnceLock::new();
+    IMG.get_or_init(|| embedded_svg(include_bytes!("../../assets/figma/mic-hex.svg")))
+        .clone()
+}
+
 pub fn vicinity_mark() -> Arc<Image> {
     static MARK: OnceLock<Arc<Image>> = OnceLock::new();
     MARK.get_or_init(|| embedded_png(include_bytes!("../../assets/vicinity-new-mark.png")))

@@ -1,6 +1,9 @@
 use crate::ui::components::{audio_waveform, hex_avatar, stat_row, svg_icon};
 use crate::ui::theme::Palette;
-use crate::ui::{AuthView, SettingsTab, SpaceRailItem, vicinity_mark};
+use crate::ui::{
+    AuthView, SettingsTab, SpaceRailItem, figma_explore, figma_logo_add, figma_logo_top,
+    figma_mic_hex, figma_orb1, figma_orb2, figma_orb3, figma_selected_effects, figma_selected_pill,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{input::Input, scroll::ScrollableElement as _};
 use gpui_kit::*;
@@ -25,127 +28,216 @@ impl AuthView {
         let username = self.current_username(cx);
         let avatar_img = self.active_avatar();
 
+        // Exact Figma curved dock pocket on the 76px rail (`Bar` path: #383A57 @ 50% + #FFFFFF33 edge)
+        let curved_rail_pocket = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let x0 = bounds.origin.x;
+                let y0 = bounds.origin.y;
+                let w = bounds.size.width;
+                let h = bounds.size.height;
+
+                let x_seam = x0 + w - px(1.);
+                let x_edge = x0 + px(9.);
+                let top_start = y0 + px(36.);
+                let pocket_top = y0 + px(130.);
+                let pocket_bot = y0 + px(424.);
+                let bot_end = y0 + px(519.);
+
+                let mut fill = PathBuilder::fill();
+                fill.move_to(point(x_seam, y0));
+                fill.line_to(point(x0 + w, y0));
+                fill.line_to(point(x0 + w, y0 + h));
+                fill.line_to(point(x_seam, y0 + h));
+                fill.line_to(point(x_seam, bot_end));
+                fill.cubic_bezier_to(
+                    point(x_seam - px(18.), bot_end - px(35.)),
+                    point(x_seam, bot_end - px(14.)),
+                    point(x_seam - px(6.), bot_end - px(27.)),
+                );
+                fill.line_to(point(x_edge + px(18.), pocket_bot + px(35.)));
+                fill.cubic_bezier_to(
+                    point(x_edge, pocket_bot),
+                    point(x_edge + px(7.), pocket_bot + px(27.)),
+                    point(x_edge, pocket_bot + px(14.)),
+                );
+                fill.line_to(point(x_edge, pocket_top));
+                fill.cubic_bezier_to(
+                    point(x_edge + px(18.), pocket_top - px(35.)),
+                    point(x_edge, pocket_top - px(14.)),
+                    point(x_edge + px(7.), pocket_top - px(27.)),
+                );
+                fill.line_to(point(x_seam - px(18.), top_start + px(35.)));
+                fill.cubic_bezier_to(
+                    point(x_seam, top_start),
+                    point(x_seam - px(6.), top_start + px(27.)),
+                    point(x_seam, top_start + px(14.)),
+                );
+                fill.close();
+
+                if let Ok(path) = fill.build() {
+                    window.paint_path(path, rgba(0x383a5780));
+                }
+
+                // Subtle 1px highlight edge along the curved border (#FFFFFF @ 20%)
+                let mut stroke = PathBuilder::stroke(px(1.));
+                stroke.move_to(point(x_seam, y0));
+                stroke.line_to(point(x_seam, top_start));
+                stroke.cubic_bezier_to(
+                    point(x_seam - px(18.), top_start + px(35.)),
+                    point(x_seam, top_start + px(14.)),
+                    point(x_seam - px(6.), top_start + px(27.)),
+                );
+                stroke.line_to(point(x_edge + px(18.), pocket_top - px(35.)));
+                stroke.cubic_bezier_to(
+                    point(x_edge, pocket_top),
+                    point(x_edge + px(7.), pocket_top - px(27.)),
+                    point(x_edge, pocket_top - px(14.)),
+                );
+                stroke.line_to(point(x_edge, pocket_bot));
+                stroke.cubic_bezier_to(
+                    point(x_edge + px(18.), pocket_bot + px(35.)),
+                    point(x_edge, pocket_bot + px(14.)),
+                    point(x_edge + px(7.), pocket_bot + px(27.)),
+                );
+                stroke.line_to(point(x_seam - px(18.), bot_end - px(35.)));
+                stroke.cubic_bezier_to(
+                    point(x_seam, bot_end),
+                    point(x_seam - px(6.), bot_end - px(27.)),
+                    point(x_seam, bot_end - px(14.)),
+                );
+                stroke.line_to(point(x_seam, y0 + h));
+
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, rgba(0xffffff33));
+                }
+            },
+        )
+        .size_full()
+        .absolute()
+        .inset_0();
+
+        let active_home = !self.settings_open && self.active_space == SpaceRailItem::Home;
+        let active_comm = !self.settings_open && self.active_space == SpaceRailItem::Communities;
+        let active_media = !self.settings_open && self.active_space == SpaceRailItem::Media;
+        let active_settings = self.settings_open;
+
         let rail = div()
-            .w(px(66.))
+            .w(px(76.))
             .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .py(px(14.))
-            .gap(px(12.))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(p.rail_top), 0.),
-                linear_color_stop(rgb(p.rail_bottom), 1.),
-            ))
+            .relative()
+            .bg(rgba(0x1d203e4d))
+            .child(curved_rail_pocket)
             .child(
                 div()
-                    .id("rail-brand")
-                    .w(px(38.))
-                    .h(px(38.))
-                    .rounded(px(11.))
+                    .size_full()
+                    .relative()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.settings_open = false;
-                        view.active_space = SpaceRailItem::Home;
-                        view.open_dropdown = None;
-                        cx.notify();
-                    }))
                     .child(
-                        img(vicinity_mark())
-                            .w(px(36.))
-                            .h(px(36.))
-                            .object_fit(ObjectFit::Contain)
-                            .rounded(px(10.)),
+                        div()
+                            .id("rail-brand")
+                            .mt(px(22.))
+                            .w(px(38.))
+                            .h(px(44.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.settings_open = false;
+                                view.active_space = SpaceRailItem::Home;
+                                view.open_dropdown = None;
+                                cx.notify();
+                            }))
+                            .child(
+                                img(figma_logo_top())
+                                    .w(px(38.))
+                                    .h(px(44.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(66.))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(24.))
+                            .child(self.rail_image_orb(
+                                "rail-home",
+                                figma_orb1(),
+                                active_home,
+                                cx.listener(|view, _, _, cx| {
+                                    view.settings_open = false;
+                                    view.active_space = SpaceRailItem::Home;
+                                    view.active_channel = "general";
+                                    view.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.rail_image_orb(
+                                "rail-communities",
+                                figma_orb2(),
+                                active_comm,
+                                cx.listener(|view, _, _, cx| {
+                                    view.settings_open = false;
+                                    view.active_space = SpaceRailItem::Communities;
+                                    view.active_channel = "announcements";
+                                    view.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.rail_image_orb(
+                                "rail-media",
+                                figma_orb3(),
+                                active_media,
+                                cx.listener(|view, _, _, cx| {
+                                    view.settings_open = false;
+                                    view.active_space = SpaceRailItem::Media;
+                                    view.active_channel = "development";
+                                    view.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.rail_image_orb(
+                                "rail-settings",
+                                figma_explore(),
+                                active_settings,
+                                cx.listener(|view, _, _, cx| {
+                                    view.settings_open = true;
+                                    view.active_space = SpaceRailItem::Settings;
+                                    view.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .id("rail-add")
+                                    .w(px(40.))
+                                    .h(px(40.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.88))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.message =
+                                            "Custom community spaces are managed from your workspace."
+                                                .into();
+                                        view.message_is_error = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        img(figma_logo_add())
+                                            .w(px(40.))
+                                            .h(px(40.))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            ),
                     ),
-            )
-            .child(div().w(px(28.)).h(px(1.)).bg(rgb(0x5c4f8e)))
-            .child(self.rail_orb(
-                "rail-home",
-                SpaceRailItem::Home,
-                0x2b3e82,
-                0x3b82f6,
-                IconName::MessageSquare,
-                !self.settings_open && self.active_space == SpaceRailItem::Home,
-                p,
-                cx.listener(|view, _, _, cx| {
-                    view.settings_open = false;
-                    view.active_space = SpaceRailItem::Home;
-                    view.active_channel = "general";
-                    view.open_dropdown = None;
-                    cx.notify();
-                }),
-            ))
-            .child(self.rail_orb(
-                "rail-communities",
-                SpaceRailItem::Communities,
-                0xd97706,
-                0xf59e0b,
-                IconName::Users,
-                !self.settings_open && self.active_space == SpaceRailItem::Communities,
-                p,
-                cx.listener(|view, _, _, cx| {
-                    view.settings_open = false;
-                    view.active_space = SpaceRailItem::Communities;
-                    view.active_channel = "announcements";
-                    view.open_dropdown = None;
-                    cx.notify();
-                }),
-            ))
-            .child(self.rail_orb(
-                "rail-media",
-                SpaceRailItem::Media,
-                0x271f42,
-                0x4a3173,
-                IconName::Sparkles,
-                !self.settings_open && self.active_space == SpaceRailItem::Media,
-                p,
-                cx.listener(|view, _, _, cx| {
-                    view.settings_open = false;
-                    view.active_space = SpaceRailItem::Media;
-                    view.active_channel = "development";
-                    view.open_dropdown = None;
-                    cx.notify();
-                }),
-            ))
-            .child(self.rail_orb(
-                "rail-settings",
-                SpaceRailItem::Settings,
-                0x2f2559,
-                0x7c3aed,
-                IconName::Compass,
-                self.settings_open,
-                p,
-                cx.listener(|view, _, _, cx| {
-                    view.settings_open = true;
-                    view.active_space = SpaceRailItem::Settings;
-                    view.open_dropdown = None;
-                    cx.notify();
-                }),
-            ))
-            .child(
-                div()
-                    .id("rail-add")
-                    .w(px(36.))
-                    .h(px(36.))
-                    .rounded_full()
-                    .bg(rgb(0x52467c))
-                    .border_1()
-                    .border_color(rgb(0x695c96))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x60538e)))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.message = "Custom community spaces are managed from your workspace.".into();
-                        view.message_is_error = false;
-                        cx.notify();
-                    }))
-                    .child(svg_icon(IconName::Plus, 16., 0xffffff)),
             );
 
         let nav_sidebar = div()
@@ -153,24 +245,21 @@ impl AuthView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(p.sidebar_top), 0.),
-                linear_color_stop(rgb(p.sidebar_bottom), 1.),
-            ))
+            .bg(rgba(0x2c2f4880))
             .child(
                 div()
-                    .h(px(46.))
+                    .h(px(44.))
                     .px(px(16.))
-                    .pt(px(6.))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff1a))
                     .child(
                         div()
-                            .text_size(p.fs(15.5))
+                            .text_size(p.fs(16.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(p.sidebar_text))
+                            .text_color(rgb(0xffffff))
                             .child(sidebar_title.to_owned()),
                     ),
             )
@@ -178,24 +267,24 @@ impl AuthView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px(px(10.))
-                    .py(px(8.))
+                    .px(px(14.))
+                    .py(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .child(sidebar_content),
             );
 
         let user_footer = div()
             .w_full()
-            .h(px(48.))
+            .h(px(58.))
             .px(px(12.))
             .flex()
             .items_center()
             .justify_between()
-            .bg(rgb(p.user_footer_bg))
-            .border_t_1()
-            .border_color(rgb(0x2f2a4f))
+            .bg(rgb(0x1d203e))
+            .border_r_1()
+            .border_color(rgba(0xffffff1a))
             .child(
                 div()
                     .id("footer-profile")
@@ -210,29 +299,12 @@ impl AuthView {
                         view.open_dropdown = None;
                         cx.notify();
                     }))
+                    .child(hex_avatar(24., avatar_img.clone(), p))
                     .child(
                         div()
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(p.accent_primary))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                img(avatar_img.clone())
-                                    .w(px(22.))
-                                    .h(px(22.))
-                                    .object_fit(ObjectFit::Cover)
-                                    .rounded_full(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(p.fs(12.))
+                            .text_size(p.fs(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0xf4f4fb))
+                            .text_color(rgb(0xffffff))
                             .truncate()
                             .child(username.clone()),
                     ),
@@ -241,42 +313,52 @@ impl AuthView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .pr(px(2.))
+                    .gap(px(10.))
+                    .pr(px(4.))
                     .child(
                         div()
                             .id("footer-mic")
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(6.))
+                            .w(px(30.))
+                            .h(px(32.))
+                            .relative()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(if self.mic_muted { 0x4b2439 } else { p.user_footer_bg }))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x2e2a4d)))
+                            .hover(|s| s.opacity(0.88))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.mic_muted = !view.mic_muted;
                                 cx.notify();
                             }))
+                            .child(
+                                img(figma_mic_hex())
+                                    .w(px(29.))
+                                    .h(px(32.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .absolute()
+                                    .inset_0(),
+                            )
                             .child(svg_icon(
-                                if self.mic_muted { IconName::MicOff } else { IconName::Mic },
+                                if self.mic_muted {
+                                    IconName::MicOff
+                                } else {
+                                    IconName::Mic
+                                },
                                 14.,
-                                if self.mic_muted { 0xf0758c } else { 0xd0cce8 },
+                                if self.mic_muted { 0xf0758c } else { 0xd0cee8 },
                             )),
                     )
                     .child(
                         div()
                             .id("footer-deafen")
-                            .w(px(26.))
-                            .h(px(26.))
+                            .w(px(28.))
+                            .h(px(28.))
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(if self.deafened { 0x4b2439 } else { p.user_footer_bg }))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x2e2a4d)))
+                            .hover(|s| s.bg(rgba(0xffffff14)))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.deafened = !view.deafened;
                                 cx.notify();
@@ -287,35 +369,42 @@ impl AuthView {
                                 } else {
                                     IconName::Headphones
                                 },
-                                14.,
-                                if self.deafened { 0xf0758c } else { 0xd0cce8 },
+                                15.,
+                                if self.deafened { 0xf0758c } else { 0xa9abc8 },
                             )),
                     )
                     .child(
                         div()
                             .id("footer-voice-settings")
-                            .w(px(26.))
-                            .h(px(26.))
+                            .w(px(28.))
+                            .h(px(28.))
                             .rounded(px(6.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x2e2a4d)))
+                            .hover(|s| s.bg(rgba(0xffffff14)))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.settings_open = true;
                                 view.active_settings_tab = SettingsTab::VoiceAndAudio;
                                 view.open_dropdown = None;
                                 cx.notify();
                             }))
-                            .child(svg_icon(IconName::UserCog, 14., 0xd0cce8)),
+                            .child(svg_icon(IconName::UserPlus, 15., 0xa9abc8)),
                     ),
             );
 
+        // Rich purple-lavender glass underlay behind the left 300px Side Menu
         let left_column = div()
-            .w(px(270.))
+            .w(px(300.))
             .h_full()
             .flex_shrink_0()
+            .relative()
+            .bg(linear_gradient(
+                155.,
+                linear_color_stop(rgb(0x6d5da2), 0.),
+                linear_color_stop(rgb(0x8879b4), 1.),
+            ))
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().flex().child(rail).child(nav_sidebar))
@@ -324,7 +413,7 @@ impl AuthView {
 
         let top_bar = div()
             .w_full()
-            .h(px(46.))
+            .h(px(44.))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -341,9 +430,9 @@ impl AuthView {
                     .px(px(20.))
                     .child(
                         div()
-                            .w(px(340.))
+                            .w(px(380.))
                             .max_w_full()
-                            .h(px(28.))
+                            .h(px(26.))
                             .px(px(10.))
                             .flex()
                             .items_center()
@@ -351,7 +440,7 @@ impl AuthView {
                             .bg(rgb(p.input_bg))
                             .border_1()
                             .border_color(rgb(p.input_border))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .child(svg_icon(IconName::Search, 13., p.text_muted))
                             .child(
                                 div()
@@ -547,58 +636,58 @@ impl AuthView {
             )
     }
 
-    fn rail_orb(
+    fn rail_image_orb(
         &self,
         id: &'static str,
-        _item: SpaceRailItem,
-        color_a: u32,
-        color_b: u32,
-        icon: IconName,
+        image: std::sync::Arc<Image>,
         active: bool,
-        _p: Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Div {
         div()
             .w_full()
+            .h(px(40.))
+            .relative()
             .flex()
             .items_center()
             .justify_center()
-            .relative()
             .when(active, |el| {
                 el.child(
-                    div()
+                    img(figma_selected_effects())
+                        .w(px(72.))
+                        .h(px(72.))
+                        .object_fit(ObjectFit::Contain)
                         .absolute()
-                        .left_0()
-                        .w(px(3.))
-                        .h(px(20.))
-                        .rounded_r_full()
-                        .bg(rgb(0x52c4ff)),
+                        .left(px(0.))
+                        .top(px(-16.)),
+                )
+                .child(
+                    img(figma_selected_pill())
+                        .w(px(7.4))
+                        .h(px(37.))
+                        .object_fit(ObjectFit::Contain)
+                        .absolute()
+                        .left(px(4.8))
+                        .top(px(1.5)),
                 )
             })
             .child(
                 div()
                     .id(id)
-                    .w(px(36.))
-                    .h(px(36.))
+                    .w(px(40.))
+                    .h(px(40.))
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(linear_gradient(
-                        135.,
-                        linear_color_stop(rgb(color_a), 0.),
-                        linear_color_stop(rgb(color_b), 1.),
-                    ))
-                    .when(active, |el| {
-                        el.border_2().border_color(rgb(0x6bd4ff))
-                    })
-                    .when(!active, |el| {
-                        el.border_1().border_color(rgb(0x5c4f8f))
-                    })
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.92))
                     .on_click(on_click)
-                    .child(svg_icon(icon, 16., 0xffffff)),
+                    .child(
+                        img(image)
+                            .w(px(40.))
+                            .h(px(40.))
+                            .object_fit(ObjectFit::Contain),
+                    ),
             )
     }
 

@@ -385,36 +385,59 @@ pub fn stat_row(label: &str, value: &str, value_color: u32, p: Palette) -> Div {
         )
 }
 
+pub fn hex_ring_canvas(size: f32, stroke_color: u32, fill_color: u32, stroke_w: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = bounds.origin.x + bounds.size.width * 0.5;
+            let cy = bounds.origin.y + bounds.size.height * 0.5;
+            let r = (size * 0.5) - stroke_w;
+            let mut fill = PathBuilder::fill();
+            let mut stroke = PathBuilder::stroke(px(stroke_w));
+            for i in 0..6 {
+                let angle = std::f32::consts::FRAC_PI_6 + (i as f32) * std::f32::consts::FRAC_PI_3;
+                let pt = point(cx + px(r * angle.cos()), cy + px(r * angle.sin()));
+                if i == 0 {
+                    fill.move_to(pt);
+                    stroke.move_to(pt);
+                } else {
+                    fill.line_to(pt);
+                    stroke.line_to(pt);
+                }
+            }
+            fill.close();
+            stroke.close();
+            if let Ok(path) = fill.build() {
+                window.paint_path(path, rgb(fill_color));
+            }
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, rgb(stroke_color));
+            }
+        },
+    )
+    .w(px(size))
+    .h(px(size))
+    .absolute()
+    .inset_0()
+}
+
 pub fn hex_avatar(size: f32, image: Arc<Image>, p: Palette) -> Div {
-    let outer = size + 16.;
+    let outer = size + 14.;
     div()
         .w(px(outer))
         .h(px(outer))
+        .relative()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(0x4c4d7a))
-        .bg(rgb(0x28294c))
+        .child(hex_ring_canvas(outer, 0x4f68b8, 0x242646, 1.2))
+        .child(hex_ring_canvas(size + 6., p.accent_primary, 0x1d1e38, 1.8))
         .child(
-            div()
-                .w(px(size + 8.))
-                .h(px(size + 8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(p.accent_primary))
-                .bg(rgb(0x1f203d))
-                .child(
-                    img(image)
-                        .w(px(size))
-                        .h(px(size))
-                        .object_fit(ObjectFit::Cover)
-                        .rounded_full(),
-                ),
+            img(image)
+                .w(px(size))
+                .h(px(size))
+                .object_fit(ObjectFit::Cover)
+                .rounded_full(),
         )
 }
 
@@ -424,74 +447,113 @@ pub fn audio_waveform(
     levels: &[f32; WAVEFORM_BARS],
     p: Palette,
 ) -> Div {
-    // 28 spectrum bars transitioning blue -> cyan -> gold -> coral -> magenta -> violet
+    // 44 fine spectrum bars matching the reference gradient:
+    // coral-red (left) -> amber-gold -> rose-pink -> violet -> indigo-blue (right)
     const BAR_META: &[(f32, u32)] = &[
-        (0.28, 0x4b5cc4),
-        (0.38, 0x4f6bed),
-        (0.50, 0x4d7df2),
-        (0.36, 0x469af5),
-        (0.68, 0x3ec2f5),
-        (0.52, 0x42d6ea),
-        (0.38, 0x6ce3c6),
-        (0.76, 0x9de69e),
-        (0.60, 0xd4dc6a),
-        (0.45, 0xf5c851),
-        (0.86, 0xf7b047),
-        (1.00, 0xf9934c),
-        (0.72, 0xf9745d),
-        (0.92, 0xf55d7a),
-        (0.64, 0xed4d99),
-        (0.48, 0xd948bd),
-        (0.82, 0xc249d9),
-        (0.62, 0xa94ceb),
-        (0.42, 0x8e53f5),
-        (0.74, 0x775cf5),
-        (0.52, 0x6a67ed),
-        (0.38, 0x7b6be6),
-        (0.58, 0x916ce0),
-        (0.44, 0xa266d6),
-        (0.34, 0x8756c7),
-        (0.26, 0x6747a8),
-        (0.20, 0x523b8f),
-        (0.16, 0x443278),
+        (0.14, 0x9b3946),
+        (0.22, 0xc94246),
+        (0.36, 0xe04f46),
+        (0.54, 0xed5e44),
+        (0.70, 0xf27042),
+        (0.46, 0xf48241),
+        (0.28, 0xf5943f),
+        (0.18, 0xe89b44),
+        (0.12, 0xc7954a),
+        (0.24, 0xe0a442),
+        (0.44, 0xf5b33d),
+        (0.64, 0xf6c142),
+        (0.50, 0xf5cb48),
+        (0.30, 0xeec450),
+        (0.16, 0xd4b65c),
+        (0.10, 0xb8a368),
+        (0.14, 0xc9aa5e),
+        (0.26, 0xe2b452),
+        (0.48, 0xf4bd46),
+        (0.72, 0xf5b84c),
+        (0.86, 0xf2a160),
+        (0.68, 0xee857c),
+        (0.42, 0xe86c9a),
+        (0.24, 0xd85eb4),
+        (0.14, 0xb958c9),
+        (0.22, 0xb858da),
+        (0.44, 0xc65be3),
+        (0.66, 0xc95ce8),
+        (0.54, 0xb259eb),
+        (0.34, 0x9956ed),
+        (0.18, 0x8254ef),
+        (0.12, 0x6f55e8),
+        (0.24, 0x7356ed),
+        (0.46, 0x765af2),
+        (0.72, 0x705ef5),
+        (0.80, 0x6662f5),
+        (0.58, 0x5d65f2),
+        (0.38, 0x5564eb),
+        (0.26, 0x4f5fd8),
+        (0.18, 0x4a55bd),
+        (0.12, 0x43489c),
+        (0.08, 0x3b3e7d),
     ];
 
     let active = !muted && !deafened && !p.reduce_motion;
     div()
         .w_full()
-        .h(px(62.))
+        .h(px(72.))
         .relative()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.))
+        .gap(px(3.))
         .px(px(14.))
-        .bg(linear_gradient(
-            90.,
-            linear_color_stop(rgb(p.waveform_left), 0.),
-            linear_color_stop(rgb(p.waveform_right), 1.),
-        ))
+        .bg(rgba(0x10203e80))
+        .child(
+            // Blurred ambient diamond glow from Figma waveform-bg (#00DAEA -> #1D138B -> #C441F4)
+            div()
+                .absolute()
+                .w(px(210.))
+                .h(px(38.))
+                .rounded_full()
+                .bg(linear_gradient(
+                    45.,
+                    linear_color_stop(rgba(0x00daea28), 0.),
+                    linear_color_stop(rgba(0xc441f438), 1.),
+                )),
+        )
         .children(BAR_META.iter().enumerate().map(|(i, &(shape, color))| {
-            let level = levels.get(i).copied().unwrap_or(0.0);
+            let band = (i * WAVEFORM_BARS) / BAR_META.len();
+            let level = levels.get(band).copied().unwrap_or(0.0);
             let bar_h = if active {
-                // Resting silhouette 4..10px + live mic excursion up to 38px
-                (4. + shape * 5. + level * 30. * (0.45 + shape * 0.55)).min(40.)
+                (3. + shape * 15. + level * 26. * (0.4 + shape * 0.6)).min(42.)
             } else {
-                4.
+                3.
             };
             div()
-                .w(px(3.))
+                .w(px(2.))
                 .h(px(bar_h))
                 .rounded_full()
                 .bg(rgb(if active { color } else { 0x5a577d }))
         }))
         .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .w(px(16.))
-                .h(px(3.))
-                .rounded_t_full()
-                .bg(rgb(0x6b569c)),
+            // Small downward pointer notch into the user footer
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let cx = bounds.origin.x + bounds.size.width * 0.5;
+                    let top = bounds.origin.y;
+                    let bot = bounds.origin.y + bounds.size.height;
+                    let mut pb = PathBuilder::fill();
+                    pb.move_to(point(cx - px(7.), top));
+                    pb.line_to(point(cx + px(7.), top));
+                    pb.line_to(point(cx, bot));
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgba(0x10203e80));
+                    }
+                },
+            )
+            .w(px(14.))
+            .h(px(6.))
+            .absolute()
+            .bottom(px(-5.))
+            .left(px(143.)),
         )
 }

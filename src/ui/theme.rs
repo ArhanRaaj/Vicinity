@@ -98,6 +98,7 @@ impl MessageDensity {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub struct Palette {
     pub is_dark: bool,
     pub rail_top: u32,
