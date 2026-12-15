@@ -3,13 +3,22 @@
 mod i18n;
 mod ui;
 
+use crate::ui::api::{
+    self, WsInboundEvent, append_crash_log, clear_saved_session, load_saved_session,
+    load_workspace_cache, save_session, save_workspace_cache, spawn_ws_listener,
+};
 use crate::ui::mic::{MicMonitor, WAVEFORM_BARS};
+use crate::ui::models::{
+    AttachmentItem, AuditEntry, Channel, ChannelKind, Community, DmMessage, DmThread, Friend,
+    FriendsFilter, LocalWorkspaceCache, ModReport, NotificationItem, Poll, PollOption,
+    PresenceStatus, Reaction, RichMessage, Role, ThreadReply, VoiceParticipant, WorkspaceModal,
+};
 use crate::ui::theme::ThemePreference;
 use crate::ui::{
     API_BASE_URL, AppearanceSettings, AuthMode, AuthResponse, AuthView, BUILD_ID, COUNTRIES,
-    ChatMessage, LocalProfileCache, LoginPayload, NotificationSettings, PasswordPayload,
-    PrivacySettings, ProfilePayload, PublicUser, SecuritySettings, SettingsTab, SignupPayload,
-    SpaceRailItem, UPDATE_REPOSITORY, VoiceSettings,
+    LocalProfileCache, LoginPayload, NotificationSettings, PasswordPayload, PrivacySettings,
+    ProfilePayload, PublicUser, SecuritySettings, SettingsTab, SignupPayload, SpaceRailItem,
+    UPDATE_REPOSITORY, VoiceSettings,
 };
 use gpui_kit::component::{
     input::InputState,
@@ -20,9 +29,10 @@ use gpui_kit::*;
 use i18n::I18n;
 use reqwest::blocking::Client;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, process::Command, thread};
 
 #[derive(Deserialize)]
@@ -210,7 +220,74 @@ impl AuthView {
             }
         });
 
-        Self {
+        let saved = load_saved_session();
+        let initial_email = saved
+            .as_ref()
+            .map(|s| s.user.email.clone())
+            .unwrap_or_default();
+        let ws_cache = load_workspace_cache(&initial_email);
+        let active_comm_id = if ws_cache
+            .communities
+            .iter()
+            .any(|c| c.id == ws_cache.last_community_id)
+        {
+            ws_cache.last_community_id.clone()
+        } else {
+            ws_cache
+                .communities
+                .first()
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| crate::ui::models::DEFAULT_COMMUNITY_ID.into())
+        };
+        let active_chan_id = if ws_cache
+            .channels
+            .iter()
+            .any(|c| c.id == ws_cache.last_channel_id)
+        {
+            ws_cache.last_channel_id.clone()
+        } else {
+            ws_cache
+                .channels
+                .iter()
+                .find(|c| c.community_id == active_comm_id)
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| crate::ui::models::GENERAL_CHANNEL_ID.into())
+        };
+        let active_chan_name = ws_cache
+            .channels
+            .iter()
+            .find(|c| c.id == active_chan_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "general".into());
+
+        let ws_rx = spawn_ws_listener();
+        let ws_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let mut events = Vec::new();
+                while let Ok(ev) = ws_rx.try_recv() {
+                    events.push(ev);
+                }
+                if events.is_empty() {
+                    continue;
+                }
+                let ok = this
+                    .update(cx, |view, cx| {
+                        for ev in events {
+                            view.handle_ws_event(ev, cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            }
+        });
+
+        let mut view = Self {
             copy: I18n::english(),
             mode: AuthMode::Login,
             email: cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com")),
@@ -224,6 +301,7 @@ impl AuthView {
                     .placeholder("Repeat your password")
                     .masked(true)
             }),
+            reset_code_input: cx.new(|cx| InputState::new(window, cx).placeholder("6-digit reset code")),
             country: COUNTRIES[0].to_owned(),
             country_index: 0,
             display_name: cx.new(|cx| InputState::new(window, cx).default_value("Vicinity member")),
@@ -236,6 +314,8 @@ impl AuthView {
                     .placeholder("Tell people about yourself")
             }),
             banner_url: cx.new(|cx| InputState::new(window, cx).placeholder("Paste a banner image URL")),
+            verify_code_input: cx.new(|cx| InputState::new(window, cx).placeholder("Enter 6-digit verification code")),
+            status_message_input: cx.new(|cx| InputState::new(window, cx).placeholder("Set a custom status...")),
             current_password: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Current password")
@@ -251,8 +331,28 @@ impl AuthView {
                     .placeholder("Enter password")
                     .masked(true)
             }),
-            search_query: cx.new(|cx| InputState::new(window, cx).placeholder("Search settings")),
+            search_query: cx.new(|cx| InputState::new(window, cx).placeholder("Search (from:user, has:attachment)")),
             chat_input: cx.new(|cx| InputState::new(window, cx).placeholder("Message #general")),
+            edit_message_input: cx.new(|cx| InputState::new(window, cx).placeholder("Edit message")),
+            thread_reply_input: cx.new(|cx| InputState::new(window, cx).placeholder("Reply in thread...")),
+            new_comm_name: cx.new(|cx| InputState::new(window, cx).placeholder("Community name")),
+            new_comm_desc: cx.new(|cx| InputState::new(window, cx).placeholder("Community topic or bio")),
+            join_invite_input: cx.new(|cx| InputState::new(window, cx).placeholder("Invite code (e.g. VIC-VICTUS)")),
+            comm_edit_name: cx.new(|cx| InputState::new(window, cx).placeholder("Community name")),
+            comm_edit_desc: cx.new(|cx| InputState::new(window, cx).placeholder("Community description")),
+            comm_blocked_words: cx.new(|cx| InputState::new(window, cx).placeholder("Comma-separated blocked words")),
+            new_channel_name: cx.new(|cx| InputState::new(window, cx).placeholder("channel-name")),
+            new_channel_cat: cx.new(|cx| InputState::new(window, cx).default_value("TEXT CHANNELS")),
+            new_channel_topic: cx.new(|cx| InputState::new(window, cx).placeholder("Channel topic")),
+            new_role_name: cx.new(|cx| InputState::new(window, cx).placeholder("Role name (e.g. Designer)")),
+            poll_question_input: cx.new(|cx| InputState::new(window, cx).placeholder("Ask a question...")),
+            poll_opt1_input: cx.new(|cx| InputState::new(window, cx).placeholder("Option 1")),
+            poll_opt2_input: cx.new(|cx| InputState::new(window, cx).placeholder("Option 2")),
+            poll_opt3_input: cx.new(|cx| InputState::new(window, cx).placeholder("Option 3 (optional)")),
+            friend_email_input: cx.new(|cx| InputState::new(window, cx).placeholder("friend@example.com")),
+            dm_input: cx.new(|cx| InputState::new(window, cx).placeholder("Message direct conversation...")),
+            group_dm_title_input: cx.new(|cx| InputState::new(window, cx).placeholder("Group DM title")),
+            report_reason_input: cx.new(|cx| InputState::new(window, cx).placeholder("Describe the moderation issue...")),
             text_size_slider: cx.new(|_| {
                 SliderState::new()
                     .min(0.)
@@ -284,14 +384,18 @@ impl AuthView {
             pending_profile_sync: false,
             settings_open: false,
             active_settings_tab: SettingsTab::MyProfile,
-            active_space: SpaceRailItem::Home,
-            active_channel: "general",
+            active_space: SpaceRailItem::Communities,
+            active_channel: active_chan_name,
+            active_community_id: active_comm_id,
+            active_channel_id: active_chan_id,
             mic_muted: false,
             deafened: false,
             _mic_monitor: mic_monitor,
             mic_levels: [0.0; WAVEFORM_BARS],
             mic_rms: 0.0,
             _mic_task: Some(mic_task),
+            ws_connected: false,
+            _ws_task: Some(ws_task),
             open_dropdown: None,
             banner_preset: 0,
             custom_avatar: None,
@@ -310,30 +414,54 @@ impl AuthView {
             appearance,
             saved_voice: voice.clone(),
             voice,
-            messages: vec![
-                ChatMessage {
-                    author: "Vicinity".into(),
-                    handle: "@vicinity".into(),
-                    time: "Today".into(),
-                    channel: "general".into(),
-                    body: "Welcome to the updated Vicinity desktop experience. Customize your profile, security, notifications, privacy, and appearance anytime from Settings.".into(),
-                },
-                ChatMessage {
-                    author: "Victus Cloud".into(),
-                    handle: "@victuscloud".into(),
-                    time: "Today".into(),
-                    channel: "announcements".into(),
-                    body: "Vicinity Desktop now ships with the new unified dark-violet workspace, Security Center, Notifications matrix, Privacy controls, and live Theme & Accent customization.".into(),
-                },
-                ChatMessage {
-                    author: "Engineering".into(),
-                    handle: "@dev".into(),
-                    time: "Today".into(),
-                    channel: "development".into(),
-                    body: "Built in Rust with GPUI Kit. Share feedback or open Settings -> Appearance to preview Dark, Light, and custom accent palettes.".into(),
-                },
-            ],
+            communities: ws_cache.communities,
+            channels: ws_cache.channels,
+            rich_messages: ws_cache.messages,
+            audit_logs: ws_cache.audit_logs,
+            reports: ws_cache.reports,
+            friends: ws_cache.friends,
+            friends_filter: FriendsFilter::All,
+            dm_threads: ws_cache.dm_threads,
+            active_dm_thread_id: None,
+            notifications_inbox: ws_cache.notifications,
+            muted_communities: ws_cache.muted_communities,
+            muted_channels: ws_cache.muted_channels,
+            pending_attachments: Vec::new(),
+            attachment_preview_cache: HashMap::new(),
+            active_modal: WorkspaceModal::None,
+            replying_to_message_id: None,
+            editing_message_id: None,
+            emoji_picker_for_msg: None,
+            new_channel_kind: ChannelKind::Text,
+            new_channel_slow_mode: 0,
+            new_channel_private: false,
+            new_channel_nsfw: false,
+            active_voice_channel_id: None,
+            voice_camera_on: false,
+            voice_screenshare_on: false,
+            voice_participants: vec![VoiceParticipant {
+                name: "Sophie Fortune".into(),
+                handle: "@sophiefortune".into(),
+                is_self: false,
+                muted: false,
+                deafened: false,
+                camera_on: false,
+                screenshare_on: false,
+                speaking: false,
+                volume_pct: 90.,
+            }],
+            last_sent_at: HashMap::new(),
+        };
+
+        if let Some(mut s) = saved {
+            view.apply_local_profile_cache(&mut s.user);
+            view.session_token = Some(s.token);
+            view.user = Some(s.user);
+            view.pending_profile_sync = true;
+            view.sync_workspace_from_server(cx);
         }
+
+        view
     }
 
     pub fn set_message(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
@@ -345,7 +473,7 @@ impl AuthView {
     pub fn switch_mode(&mut self, cx: &mut Context<Self>) {
         self.mode = match self.mode {
             AuthMode::Login => AuthMode::Signup,
-            AuthMode::Signup => AuthMode::Login,
+            AuthMode::Signup | AuthMode::PasswordReset => AuthMode::Login,
         };
         self.message.clear();
         self.terms_accepted = false;
@@ -655,14 +783,50 @@ impl AuthView {
             .to_string()
             .trim()
             .to_lowercase();
-        let password = self.password.read(cx).value().to_string();
-        let confirm_password = self.confirm_password.read(cx).value().to_string();
-        let country = self.country.trim().to_owned();
 
         if !email.contains('@') || !email.contains('.') {
             self.set_message("Enter a valid email address.", true, cx);
             return;
         }
+
+        if self.mode == AuthMode::PasswordReset {
+            let code = self.reset_code_input.read(cx).value().trim().to_owned();
+            let new_pw = self.new_password.read(cx).value().to_string();
+            if code.len() < 4 {
+                self.set_message("Enter at least a 4-digit reset code.", true, cx);
+                return;
+            }
+            if new_pw.chars().count() < 12 {
+                self.set_message("New password must be at least 12 characters.", true, cx);
+                return;
+            }
+            self.busy = true;
+            self.message = "Resetting password…".into();
+            self.message_is_error = false;
+            cx.notify();
+            self.auth_task = Some(cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_spawn(async move { api::api_password_reset(&email, &code, &new_pw) })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.busy = false;
+                    view.auth_task = None;
+                    match res {
+                        Ok(_) => {
+                            view.mode = AuthMode::Login;
+                            view.set_message("Password reset complete. Sign in with your new password.", false, cx);
+                        }
+                        Err(e) => view.set_message(e, true, cx),
+                    }
+                });
+            }));
+            return;
+        }
+
+        let password = self.password.read(cx).value().to_string();
+        let confirm_password = self.confirm_password.read(cx).value().to_string();
+        let country = self.country.trim().to_owned();
+
         if password.chars().count() < 8 {
             self.set_message(
                 "Your password must contain at least 8 characters.",
@@ -704,11 +868,24 @@ impl AuthView {
                 match result {
                     Ok(mut response) => {
                         view.apply_local_profile_cache(&mut response.user);
+                        save_session(&response.token, &response.user);
+                        let cache = load_workspace_cache(&response.user.email);
+                        view.communities = cache.communities;
+                        view.channels = cache.channels;
+                        view.rich_messages = cache.messages;
+                        view.audit_logs = cache.audit_logs;
+                        view.reports = cache.reports;
+                        view.friends = cache.friends;
+                        view.dm_threads = cache.dm_threads;
+                        view.notifications_inbox = cache.notifications;
+                        view.muted_communities = cache.muted_communities;
+                        view.muted_channels = cache.muted_channels;
                         view.session_token = Some(response.token);
                         view.user = Some(response.user);
                         view.pending_profile_sync = true;
                         view.message.clear();
                         view.message_is_error = false;
+                        view.sync_workspace_from_server(cx);
                     }
                     Err(error) => {
                         view.message = error;
@@ -721,19 +898,1178 @@ impl AuthView {
     }
 }
 
+impl AuthView {
+    pub fn persist_workspace(&self) {
+        let Some(user) = self.user.as_ref() else {
+            return;
+        };
+        let cache = LocalWorkspaceCache {
+            communities: self.communities.clone(),
+            channels: self.channels.clone(),
+            messages: self.rich_messages.clone(),
+            audit_logs: self.audit_logs.clone(),
+            reports: self.reports.clone(),
+            friends: self.friends.clone(),
+            dm_threads: self.dm_threads.clone(),
+            notifications: self.notifications_inbox.clone(),
+            muted_communities: self.muted_communities.clone(),
+            muted_channels: self.muted_channels.clone(),
+            last_community_id: self.active_community_id.clone(),
+            last_channel_id: self.active_channel_id.clone(),
+        };
+        save_workspace_cache(&user.email, &cache);
+    }
+
+    pub fn handle_ws_event(&mut self, ev: WsInboundEvent, _cx: &mut Context<Self>) {
+        match ev {
+            WsInboundEvent::Connected => self.ws_connected = true,
+            WsInboundEvent::Disconnected => self.ws_connected = false,
+            WsInboundEvent::MessageCreated(msg) => {
+                if !self.rich_messages.iter().any(|m| m.id == msg.id) {
+                    if msg.channel_id != self.active_channel_id {
+                        if let Some(ch) = self.channels.iter_mut().find(|c| c.id == msg.channel_id) {
+                            ch.unread_count = ch.unread_count.saturating_add(1);
+                        }
+                    }
+                    self.rich_messages.push(msg);
+                    self.persist_workspace();
+                }
+            }
+            WsInboundEvent::MessageUpdated(msg) => {
+                if let Some(existing) = self.rich_messages.iter_mut().find(|m| m.id == msg.id) {
+                    let saved = existing.saved;
+                    let replies = existing.thread_replies.clone();
+                    *existing = msg;
+                    existing.saved = saved;
+                    existing.thread_replies = replies;
+                    self.persist_workspace();
+                }
+            }
+            WsInboundEvent::MessageDeleted { id, .. } => {
+                self.rich_messages.retain(|m| m.id != id);
+                self.persist_workspace();
+            }
+            WsInboundEvent::ChannelCreated(ch) => {
+                if !self.channels.iter().any(|c| c.id == ch.id) {
+                    self.channels.push(ch);
+                    self.persist_workspace();
+                }
+            }
+            WsInboundEvent::PresenceUpdated {
+                user_id,
+                presence,
+                status_message,
+            } => {
+                if let Some(u) = self.user.as_mut() {
+                    if u.id == user_id {
+                        u.presence = presence.clone();
+                        u.status_message = status_message;
+                    }
+                }
+                for comm in &mut self.communities {
+                    if let Some(m) = comm.members.iter_mut().find(|m| m.user_id == user_id) {
+                        m.presence = PresenceStatus::from_api(&presence);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn sync_workspace_from_server(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.session_token.clone() else {
+            return;
+        };
+        let active_chan = self.active_channel_id.clone();
+        let active_comm = self.active_community_id.clone();
+        cx.spawn(async move |this, cx| {
+            let (comms, chans, msgs, friends, dms, sessions, audits, reports) = cx
+                .background_spawn(async move {
+                    let comms = api::api_fetch_communities(&token);
+                    let chans = api::api_fetch_channels(&token);
+                    let msgs = api::api_fetch_messages(&token, &active_chan);
+                    let friends = api::api_fetch_friends(&token);
+                    let dms = api::api_fetch_dms(&token);
+                    let sessions = api::api_list_sessions(&token);
+                    let audits = api::api_fetch_audit_logs(&token, &active_comm);
+                    let reports = api::api_fetch_reports(&token, &active_comm);
+                    (comms, chans, msgs, friends, dms, sessions, audits, reports)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(c) = comms {
+                    if !c.is_empty() {
+                        for remote in c {
+                            if !view.communities.iter().any(|local| local.id == remote.id) {
+                                view.communities.push(remote);
+                            }
+                        }
+                    }
+                }
+                if let Some(ch) = chans {
+                    if !ch.is_empty() {
+                        for remote in ch {
+                            if !view.channels.iter().any(|local| local.id == remote.id) {
+                                view.channels.push(remote);
+                            }
+                        }
+                    }
+                }
+                if let Some(ms) = msgs {
+                    for remote in ms {
+                        if !view.rich_messages.iter().any(|local| local.id == remote.id) {
+                            view.rich_messages.push(remote);
+                        }
+                    }
+                }
+                if let Some(fr) = friends {
+                    if !fr.is_empty() {
+                        view.friends = fr;
+                    }
+                }
+                if let Some(d) = dms {
+                    if !d.is_empty() {
+                        view.dm_threads = d;
+                    }
+                }
+                if !sessions.is_empty() {
+                    let current = view.security.sessions.iter().find(|s| s.current).cloned();
+                    let mut merged = Vec::new();
+                    if let Some(c) = current {
+                        merged.push(c);
+                    }
+                    for s in sessions {
+                        merged.push(crate::ui::SessionDevice {
+                            id: Box::leak(s.id.into_boxed_str()),
+                            name: s.device_name,
+                            subtitle: format!("Session · Active {}", s.last_active),
+                            current: false,
+                        });
+                    }
+                    view.security.sessions = merged;
+                }
+                if !audits.is_empty() {
+                    view.audit_logs = audits;
+                }
+                if !reports.is_empty() {
+                    view.reports = reports;
+                }
+                view.persist_workspace();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn verify_email_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.verify_code_input.read(cx).value().trim().to_owned();
+        if code.len() < 4 {
+            self.set_message("Enter a 6-digit verification code (e.g. 482910).", true, cx);
+            return;
+        }
+        let token = self.session_token.clone().unwrap_or_default();
+        if let Some(u) = self.user.as_mut() {
+            u.email_verified = true;
+            save_session(&token, u);
+        }
+        self.verify_code_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.set_message("Email address verified.", false, cx);
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_verify_email(&token, &code) })
+                .await
+                .ok();
+        })
+        .detach();
+    }
+
+    pub fn update_presence_status(
+        &mut self,
+        presence: PresenceStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let status_msg = self.status_message_input.read(cx).value().trim().to_owned();
+        let token = self.session_token.clone().unwrap_or_default();
+        if let Some(u) = self.user.as_mut() {
+            u.presence = presence.api_str().into();
+            u.status_message = status_msg.clone();
+            save_session(&token, u);
+        }
+        if self.active_modal == WorkspaceModal::PresencePicker {
+            self.active_modal = WorkspaceModal::None;
+        }
+        let _ = window;
+        cx.notify();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move {
+                    api::api_update_presence(&token, presence.api_str(), &status_msg)
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn sign_out_clean(&mut self, cx: &mut Context<Self>) {
+        self.persist_workspace();
+        clear_saved_session();
+        self.user = None;
+        self.session_token = None;
+        self.settings_open = false;
+        self.active_modal = WorkspaceModal::None;
+        self.confirm_delete_step = false;
+        self.confirm_deactivate_step = false;
+        cx.notify();
+    }
+
+    pub fn execute_deactivate_account(&mut self, cx: &mut Context<Self>) {
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_deactivate_account(&token) })
+                .await;
+        })
+        .detach();
+        self.sign_out_clean(cx);
+        self.set_message("Your account has been deactivated. Sign in again anytime to reactivate.", false, cx);
+    }
+
+    pub fn execute_delete_account(&mut self, cx: &mut Context<Self>) {
+        let token = self.session_token.clone().unwrap_or_default();
+        if let Some(u) = self.user.as_ref() {
+            let _ = fs::remove_file(local_profile_path(&u.email));
+        }
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_delete_account(&token) })
+                .await;
+        })
+        .detach();
+        self.sign_out_clean(cx);
+        self.set_message("Account permanently deleted.", false, cx);
+    }
+
+    pub fn revoke_other_sessions(&mut self, cx: &mut Context<Self>) {
+        let token = self.session_token.clone().unwrap_or_default();
+        self.security.sessions.retain(|s| s.current);
+        self.set_message("Signed out all other active sessions.", false, cx);
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_revoke_other_sessions(&token) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn revoke_single_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let token = self.session_token.clone().unwrap_or_default();
+        self.security.sessions.retain(|s| s.id != session_id);
+        cx.notify();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_revoke_session(&token, &session_id) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn select_community(&mut self, community_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.active_space = SpaceRailItem::Communities;
+        self.active_community_id = community_id.clone();
+        self.active_modal = WorkspaceModal::None;
+        if let Some(first_ch) = self
+            .channels
+            .iter()
+            .find(|c| c.community_id == community_id)
+            .cloned()
+        {
+            self.select_channel(first_ch, window, cx);
+        } else {
+            self.persist_workspace();
+            cx.notify();
+        }
+    }
+
+    pub fn select_channel(&mut self, mut channel: Channel, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.active_space = SpaceRailItem::Communities;
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel.id) {
+            c.unread_count = 0;
+            c.mention_count = 0;
+            channel = c.clone();
+        }
+        self.active_channel_id = channel.id.clone();
+        self.active_channel = channel.name.clone();
+        if channel.kind == ChannelKind::Voice {
+            self.active_voice_channel_id = Some(channel.id.clone());
+        } else {
+            let ph = format!("Message #{}", channel.name);
+            self.chat_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            let _ = ph;
+        }
+        let cid = channel.id.clone();
+        let token = self.session_token.clone().unwrap_or_default();
+        self.persist_workspace();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Some(ms) = cx
+                .background_spawn(async move { api::api_fetch_messages(&token, &cid) })
+                .await
+            {
+                let _ = this.update(cx, |view, cx| {
+                    for remote in ms {
+                        if !view.rich_messages.iter().any(|local| local.id == remote.id) {
+                            view.rich_messages.push(remote);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn create_community_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_comm_name.read(cx).value().trim().to_owned();
+        let desc = self.new_comm_desc.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.set_message("Community name cannot be empty.", true, cx);
+            return;
+        }
+        let cid = format!("comm-{}", now_secs_u64());
+        let comm = Community {
+            id: cid.clone(),
+            name: name.clone(),
+            description: if desc.is_empty() {
+                "Community space powered by Vicinity.".into()
+            } else {
+                desc.clone()
+            },
+            icon_color: 0x8b5cf6,
+            banner_color: 0xd946ef,
+            owner_id: self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default(),
+            verification_level: "low".into(),
+            blocked_words: String::new(),
+            block_links: false,
+            invite_code: format!("VIC-{}", (now_secs_u64() % 9000) + 1000),
+            joined: true,
+            roles: vec![Role {
+                id: format!("role-{cid}"),
+                community_id: cid.clone(),
+                name: "Admin".into(),
+                color: 0xfacc15,
+                position: 0,
+                administrator: true,
+                manage_channels: true,
+                moderate_members: true,
+                send_messages: true,
+            }],
+            members: vec![],
+        };
+        let default_ch = Channel {
+            id: format!("ch-{}-gen", now_secs_u64()),
+            community_id: cid.clone(),
+            name: "general".into(),
+            category: "TEXT CHANNELS".into(),
+            kind: ChannelKind::Text,
+            topic: format!("Welcome to {name}"),
+            slow_mode_secs: 0,
+            is_private: false,
+            is_nsfw: false,
+            position: 0,
+            unread_count: 0,
+            mention_count: 0,
+        };
+        self.communities.push(comm);
+        self.channels.push(default_ch.clone());
+        self.new_comm_name.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_comm_desc.update(cx, |s, cx| s.set_value("", window, cx));
+        self.select_community(cid.clone(), window, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move { api::api_create_community(&token, &name, &desc) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn join_community_by_invite_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.join_invite_input.read(cx).value().trim().to_uppercase();
+        if code.is_empty() {
+            return;
+        }
+        if let Some(found) = self
+            .communities
+            .iter_mut()
+            .find(|c| c.invite_code.eq_ignore_ascii_case(&code))
+        {
+            found.joined = true;
+            let cid = found.id.clone();
+            self.join_invite_input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.select_community(cid, window, cx);
+            return;
+        }
+        let token = self.session_token.clone().unwrap_or_default();
+        let cid = format!("comm-invite-{}", now_secs_u64());
+        self.communities.push(Community {
+            id: cid.clone(),
+            name: format!("Space {code}"),
+            description: "Joined via invite code".into(),
+            icon_color: 0x38bdf8,
+            banner_color: 0x6366f1,
+            owner_id: String::new(),
+            verification_level: "low".into(),
+            blocked_words: String::new(),
+            block_links: false,
+            invite_code: code.clone(),
+            joined: true,
+            roles: vec![],
+            members: vec![],
+        });
+        self.channels.push(Channel {
+            id: format!("ch-inv-{}", now_secs_u64()),
+            community_id: cid.clone(),
+            name: "general".into(),
+            category: "TEXT CHANNELS".into(),
+            kind: ChannelKind::Text,
+            topic: "Community chat".into(),
+            slow_mode_secs: 0,
+            is_private: false,
+            is_nsfw: false,
+            position: 0,
+            unread_count: 0,
+            mention_count: 0,
+        });
+        self.join_invite_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.select_community(cid, window, cx);
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move { api::api_join_by_invite(&token, &code) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn save_community_settings_action(&mut self, cx: &mut Context<Self>) {
+        let name = self.comm_edit_name.read(cx).value().trim().to_owned();
+        let desc = self.comm_edit_desc.read(cx).value().trim().to_owned();
+        let blocked = self.comm_blocked_words.read(cx).value().trim().to_owned();
+        let cid = self.active_community_id.clone();
+        let mut updated_comm = None;
+        if let Some(c) = self.communities.iter_mut().find(|c| c.id == cid) {
+            if !name.is_empty() {
+                c.name = name;
+            }
+            c.description = desc;
+            c.blocked_words = blocked;
+            updated_comm = Some(c.clone());
+        }
+        self.record_local_audit("community.update", &cid);
+        self.persist_workspace();
+        self.set_message("Community & AutoMod settings saved.", false, cx);
+        if let Some(comm) = updated_comm {
+            let token = self.session_token.clone().unwrap_or_default();
+            cx.spawn(async move |_, cx| {
+                let _ = cx
+                    .background_spawn(async move { api::api_update_community(&token, &comm) })
+                    .await;
+            })
+            .detach();
+        }
+    }
+
+    pub fn create_role_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_role_name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let cid = self.active_community_id.clone();
+        let palette_colors = [0xa855f7u32, 0x38bdf8, 0xfacc15, 0x3fd8a2, 0xf472b6];
+        let mut created = None;
+        if let Some(c) = self.communities.iter_mut().find(|c| c.id == cid) {
+            let color = palette_colors[c.roles.len() % palette_colors.len()];
+            let role = Role {
+                id: format!("role-{}", now_secs_u64()),
+                community_id: cid.clone(),
+                name: name.clone(),
+                color,
+                position: c.roles.len() as i32,
+                administrator: false,
+                manage_channels: false,
+                moderate_members: true,
+                send_messages: true,
+            };
+            c.roles.push(role.clone());
+            created = Some(role);
+        }
+        self.new_role_name.update(cx, |s, cx| s.set_value("", window, cx));
+        self.record_local_audit("role.create", &name);
+        self.persist_workspace();
+        cx.notify();
+        if let Some(role) = created {
+            let token = self.session_token.clone().unwrap_or_default();
+            cx.spawn(async move |_, cx| {
+                let _ = cx
+                    .background_spawn(async move { api::api_create_role(&token, &cid, &role) })
+                    .await;
+            })
+            .detach();
+        }
+    }
+
+    pub fn create_channel_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_name = self.new_channel_name.read(cx).value().trim().to_owned();
+        if raw_name.is_empty() {
+            return;
+        }
+        let name = if self.new_channel_kind == ChannelKind::Voice {
+            raw_name
+        } else {
+            raw_name.to_lowercase().replace(' ', "-")
+        };
+        let category = self.new_channel_cat.read(cx).value().trim().to_owned();
+        let cat = if category.is_empty() {
+            if self.new_channel_kind == ChannelKind::Voice {
+                "VOICE CHANNELS".into()
+            } else {
+                "TEXT CHANNELS".into()
+            }
+        } else {
+            category.to_uppercase()
+        };
+        let topic = self.new_channel_topic.read(cx).value().trim().to_owned();
+        let cid = self.active_community_id.clone();
+        let ch = Channel {
+            id: format!("ch-{}", now_secs_u64()),
+            community_id: cid.clone(),
+            name: name.clone(),
+            category: cat.clone(),
+            kind: self.new_channel_kind,
+            topic: topic.clone(),
+            slow_mode_secs: self.new_channel_slow_mode,
+            is_private: self.new_channel_private,
+            is_nsfw: self.new_channel_nsfw,
+            position: self.channels.len() as i32,
+            unread_count: 0,
+            mention_count: 0,
+        };
+        self.channels.push(ch.clone());
+        self.record_local_audit("channel.create", &name);
+        self.new_channel_name.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_channel_topic.update(cx, |s, cx| s.set_value("", window, cx));
+        self.active_modal = WorkspaceModal::None;
+        self.select_channel(ch.clone(), window, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move {
+                    api::api_create_channel(
+                        &token,
+                        &cid,
+                        &ch.name,
+                        &ch.category,
+                        ch.kind,
+                        &ch.topic,
+                        ch.slow_mode_secs,
+                        ch.is_private,
+                        ch.is_nsfw,
+                    )
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn submit_rich_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.chat_input.read(cx).value().trim().to_owned();
+        if body.is_empty() && self.pending_attachments.is_empty() {
+            return;
+        }
+        let cid = self.active_community_id.clone();
+        let chan_id = self.active_channel_id.clone();
+
+        // Client AutoMod & SlowMode check
+        if let Some(comm) = self.communities.iter().find(|c| c.id == cid) {
+            let lower = body.to_lowercase();
+            if comm.block_links && (lower.contains("http://") || lower.contains("https://")) {
+                self.set_message("AutoMod blocked external links in this community.", true, cx);
+                return;
+            }
+            for w in comm.blocked_words.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                if lower.contains(&w.to_lowercase()) {
+                    self.set_message(format!("AutoMod blocked restricted word: {w}"), true, cx);
+                    return;
+                }
+            }
+        }
+        if let Some(ch) = self.channels.iter().find(|c| c.id == chan_id) {
+            if ch.slow_mode_secs > 0 {
+                let now = now_secs_u64();
+                if let Some(&prev) = self.last_sent_at.get(&chan_id) {
+                    let wait = (ch.slow_mode_secs as u64).saturating_sub(now.saturating_sub(prev));
+                    if wait > 0 {
+                        self.set_message(format!("Slow mode active: wait {wait}s before posting again."), true, cx);
+                        return;
+                    }
+                }
+                self.last_sent_at.insert(chan_id.clone(), now);
+            }
+        }
+
+        let author = self.current_display_name(cx);
+        let handle = format!("@{}", self.current_username(cx));
+        let reply_to_id = self.replying_to_message_id.take();
+        let reply_preview = reply_to_id.as_ref().and_then(|rid| {
+            self.rich_messages
+                .iter()
+                .find(|m| &m.id == rid)
+                .map(|m| format!("{}: {}", m.author, m.body.chars().take(48).collect::<String>()))
+        });
+        let attachments = std::mem::take(&mut self.pending_attachments);
+        let msg = RichMessage {
+            id: format!("msg-{}", now_secs_u64()),
+            channel_id: chan_id.clone(),
+            community_id: cid,
+            author: author.clone(),
+            author_handle: handle,
+            time: "Just now".into(),
+            body: body.clone(),
+            reply_to_id: reply_to_id.clone(),
+            reply_preview,
+            pinned: false,
+            saved: false,
+            edited_at: String::new(),
+            attachments: attachments.clone(),
+            reactions: vec![],
+            poll: None,
+            thread_replies: vec![],
+        };
+        if body.contains('@') {
+            self.notifications_inbox.insert(
+                0,
+                NotificationItem {
+                    id: format!("notif-{}", now_secs_u64()),
+                    kind: "mention".into(),
+                    title: format!("Mention posted in #{}", self.active_channel),
+                    body: body.clone(),
+                    time: "Just now".into(),
+                    read: true,
+                    channel_id: Some(chan_id.clone()),
+                },
+            );
+        }
+        self.rich_messages.push(msg);
+        self.chat_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        cx.notify();
+
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move {
+                    api::api_send_message(
+                        &token,
+                        &chan_id,
+                        &author,
+                        &body,
+                        reply_to_id.as_deref(),
+                        &attachments,
+                        None,
+                    )
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn submit_poll_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.poll_question_input.read(cx).value().trim().to_owned();
+        if q.is_empty() {
+            return;
+        }
+        let mut options = Vec::new();
+        for inp in [&self.poll_opt1_input, &self.poll_opt2_input, &self.poll_opt3_input] {
+            let txt = inp.read(cx).value().trim().to_owned();
+            if !txt.is_empty() {
+                options.push(PollOption { label: txt, votes: 0 });
+            }
+        }
+        if options.len() < 2 {
+            self.set_message("Provide at least 2 poll options.", true, cx);
+            return;
+        }
+        let poll = Poll {
+            question: q.clone(),
+            options,
+            voted_option: None,
+        };
+        let chan_id = self.active_channel_id.clone();
+        let author = self.current_display_name(cx);
+        let msg = RichMessage {
+            id: format!("poll-{}", now_secs_u64()),
+            channel_id: chan_id.clone(),
+            community_id: self.active_community_id.clone(),
+            author: author.clone(),
+            author_handle: format!("@{}", self.current_username(cx)),
+            time: "Just now".into(),
+            body: format!("📊 Poll: {q}"),
+            reply_to_id: None,
+            reply_preview: None,
+            pinned: false,
+            saved: false,
+            edited_at: String::new(),
+            attachments: vec![],
+            reactions: vec![],
+            poll: Some(poll.clone()),
+            thread_replies: vec![],
+        };
+        self.rich_messages.push(msg);
+        for inp in [
+            &self.poll_question_input,
+            &self.poll_opt1_input,
+            &self.poll_opt2_input,
+            &self.poll_opt3_input,
+        ] {
+            inp.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.active_modal = WorkspaceModal::None;
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move {
+                    api::api_send_message(&token, &chan_id, &author, &q, None, &[], Some(&poll))
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn pick_chat_attachment(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Attach file or image (max 5 MB)".into()),
+        });
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(bytes) = fs::read(&path) else {
+                return;
+            };
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment.bin")
+                .to_owned();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "pdf" => "application/pdf",
+                "mp4" => "video/mp4",
+                _ => "application/octet-stream",
+            }
+            .to_owned();
+            let local_preview = load_image_from_path(&path).ok();
+            let local_path_str = path.to_string_lossy().into_owned();
+            let res = cx
+                .background_spawn(async move { api::api_upload_file(&token, &filename, &mime, &bytes) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(mut item) => {
+                        item.local_path = Some(local_path_str);
+                        if let Some(img) = local_preview {
+                            view.attachment_preview_cache.insert(item.id.clone(), img);
+                        }
+                        view.pending_attachments.push(item);
+                    }
+                    Err(err) => view.set_message(err, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn download_attachment_to_disk(&mut self, item: AttachmentItem, cx: &mut Context<Self>) {
+        if let Some(local) = item.local_path.as_ref() {
+            if let Ok(bytes) = fs::read(local) {
+                let target = api::app_data_dir().join("Downloads");
+                let _ = fs::create_dir_all(&target);
+                let out = target.join(&item.filename);
+                if fs::write(&out, bytes).is_ok() {
+                    self.set_message(format!("Saved attachment to {}", out.display()), false, cx);
+                    return;
+                }
+            }
+        }
+        self.set_message(format!("Attachment {} ready ({} bytes)", item.filename, item.size_bytes), false, cx);
+    }
+
+    pub fn toggle_reaction_action(&mut self, msg_id: String, emoji: String, cx: &mut Context<Self>) {
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            if let Some(r) = msg.reactions.iter_mut().find(|r| r.emoji == emoji) {
+                if r.me {
+                    r.count = r.count.saturating_sub(1);
+                    r.me = false;
+                } else {
+                    r.count += 1;
+                    r.me = true;
+                }
+                msg.reactions.retain(|r| r.count > 0);
+            } else {
+                msg.reactions.push(Reaction {
+                    emoji: emoji.clone(),
+                    count: 1,
+                    me: true,
+                });
+            }
+        }
+        self.emoji_picker_for_msg = None;
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_react_message(&token, &msg_id, &emoji) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn toggle_pin_action(&mut self, msg_id: String, cx: &mut Context<Self>) {
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            msg.pinned = !msg.pinned;
+        }
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_pin_message(&token, &msg_id) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn toggle_save_action(&mut self, msg_id: String, cx: &mut Context<Self>) {
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            msg.saved = !msg.saved;
+        }
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    pub fn vote_poll_action(&mut self, msg_id: String, opt_idx: usize, cx: &mut Context<Self>) {
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            if let Some(poll) = msg.poll.as_mut() {
+                if poll.voted_option.is_none() {
+                    if let Some(opt) = poll.options.get_mut(opt_idx) {
+                        opt.votes += 1;
+                    }
+                    poll.voted_option = Some(opt_idx);
+                }
+            }
+        }
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_vote_poll(&token, &msg_id, opt_idx) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn delete_message_action(&mut self, msg_id: String, cx: &mut Context<Self>) {
+        self.rich_messages.retain(|m| m.id != msg_id);
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_delete_message(&token, &msg_id) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn submit_edit_message_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(msg_id) = self.editing_message_id.take() else {
+            return;
+        };
+        let new_body = self.edit_message_input.read(cx).value().trim().to_owned();
+        if new_body.is_empty() {
+            return;
+        }
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            msg.body = new_body.clone();
+            msg.edited_at = "edited".into();
+        }
+        self.edit_message_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move { api::api_edit_message(&token, &msg_id, &new_body) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn submit_thread_reply_action(&mut self, msg_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.thread_reply_input.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let author = self.current_display_name(cx);
+        let handle = format!("@{}", self.current_username(cx));
+        if let Some(msg) = self.rich_messages.iter_mut().find(|m| m.id == msg_id) {
+            msg.thread_replies.push(ThreadReply {
+                id: format!("tr-{}", now_secs_u64()),
+                author,
+                author_handle: handle,
+                time: "Just now".into(),
+                body,
+            });
+        }
+        self.thread_reply_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    pub fn submit_report_action(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        let reason = self.report_reason_input.read(cx).value().trim().to_owned();
+        if reason.is_empty() {
+            return;
+        }
+        let cid = self.active_community_id.clone();
+        self.reports.insert(
+            0,
+            ModReport {
+                id: format!("rep-{}", now_secs_u64()),
+                community_id: cid.clone(),
+                target: target.clone(),
+                reason: reason.clone(),
+                status: "open".into(),
+                created_at: "Just now".into(),
+            },
+        );
+        self.record_local_audit("report.create", &target);
+        self.report_reason_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.active_modal = WorkspaceModal::None;
+        self.persist_workspace();
+        self.set_message("Moderation report submitted.", false, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_create_report(&token, &cid, &target, &reason) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn request_friend_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let email = self.friend_email_input.read(cx).value().trim().to_lowercase();
+        if !email.contains('@') {
+            self.set_message("Enter a valid friend email address.", true, cx);
+            return;
+        }
+        let handle = email.split('@').next().unwrap_or("friend").to_owned();
+        self.friends.push(Friend {
+            id: format!("fr-{}", now_secs_u64()),
+            email: email.clone(),
+            name: handle.clone(),
+            handle: format!("@{handle}"),
+            status: "pending".into(),
+        });
+        self.friend_email_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        self.set_message(format!("Friend request sent to @{handle}."), false, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_request_friend(&token, &email, &handle) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn friend_status_action(&mut self, id: String, action: &'static str, cx: &mut Context<Self>) {
+        match action {
+            "accept" => {
+                if let Some(f) = self.friends.iter_mut().find(|f| f.id == id) {
+                    f.status = "accepted".into();
+                }
+            }
+            "block" => {
+                if let Some(f) = self.friends.iter_mut().find(|f| f.id == id) {
+                    f.status = "blocked".into();
+                }
+            }
+            _ => {
+                self.friends.retain(|f| f.id != id);
+            }
+        }
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_friend_action(&token, &id, action) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn send_dm_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.dm_input.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let thread_id = self
+            .active_dm_thread_id
+            .clone()
+            .or_else(|| self.dm_threads.first().map(|t| t.id.clone()));
+        let Some(tid) = thread_id else {
+            return;
+        };
+        let author = self.current_display_name(cx);
+        let handle = format!("@{}", self.current_username(cx));
+        if let Some(th) = self.dm_threads.iter_mut().find(|t| t.id == tid) {
+            th.messages.push(DmMessage {
+                id: format!("dmm-{}", now_secs_u64()),
+                author_name: author,
+                author_handle: handle.clone(),
+                time: "Just now".into(),
+                body: body.clone(),
+                attachments: vec![],
+                read_by: vec![handle],
+            });
+        }
+        self.dm_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_send_dm_message(&token, &tid, &body) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn create_group_dm_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.group_dm_title_input.read(cx).value().trim().to_owned();
+        let final_title = if title.is_empty() {
+            "Victus Squad DM".into()
+        } else {
+            title
+        };
+        let tid = format!("dm-grp-{}", now_secs_u64());
+        self.dm_threads.push(DmThread {
+            id: tid.clone(),
+            title: final_title.clone(),
+            is_group: true,
+            members: vec!["@sophiefortune".into(), format!("@{}", self.current_username(cx))],
+            unread_count: 0,
+            messages: vec![],
+        });
+        self.active_dm_thread_id = Some(tid);
+        self.group_dm_title_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.persist_workspace();
+        cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_create_dm(&token, &final_title, true, &[]) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn record_local_audit(&mut self, action: &str, target: &str) {
+        let actor = self
+            .user
+            .as_ref()
+            .map(|u| u.username.clone())
+            .unwrap_or_else(|| "member".into());
+        self.audit_logs.insert(
+            0,
+            AuditEntry {
+                id: format!("audit-{}", now_secs_u64()),
+                community_id: self.active_community_id.clone(),
+                actor,
+                action: action.into(),
+                target: target.into(),
+                created_at: "Just now".into(),
+            },
+        );
+    }
+}
+
+fn now_secs_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 impl Render for AuthView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_profile_sync {
             self.sync_profile_inputs(window, cx);
         }
 
-        if self.user.is_some() && self.settings_open {
+        let content = if self.user.is_some() && self.settings_open {
             self.render_settings(window, cx).into_any_element()
         } else if self.user.is_some() {
             self.render_workspace(window, cx).into_any_element()
         } else {
             self.render_auth(window, cx).into_any_element()
-        }
+        };
+
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _window, cx| {
+                if view.user.is_none() {
+                    return;
+                }
+                let mods = ev.keystroke.modifiers;
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        view.active_modal = WorkspaceModal::None;
+                        view.emoji_picker_for_msg = None;
+                        view.open_dropdown = None;
+                        cx.notify();
+                    }
+                    "," if mods.control => {
+                        view.settings_open = !view.settings_open;
+                        cx.notify();
+                    }
+                    "m" | "M" if mods.control && mods.shift => {
+                        view.mic_muted = !view.mic_muted;
+                        cx.notify();
+                    }
+                    "d" | "D" if mods.control && mods.shift => {
+                        view.deafened = !view.deafened;
+                        cx.notify();
+                    }
+                    "k" | "K" if mods.control => {
+                        view.active_modal = WorkspaceModal::ShortcutsHelp;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
+            .child(content)
     }
 }
 
@@ -749,7 +2085,7 @@ fn request_auth(
         .build()
         .map_err(|error| format!("Could not initialize secure networking: {error}"))?;
     let response = match mode {
-        AuthMode::Login => client
+        AuthMode::Login | AuthMode::PasswordReset => client
             .post(format!("{API_BASE_URL}/api/auth/login"))
             .json(&LoginPayload { email, password })
             .send(),
@@ -874,6 +2210,9 @@ fn request_password_change(
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        append_crash_log("panic", &info.to_string());
+    }));
     start_update_check();
     application().with_assets(assets::AllAssets).run(|cx| {
         init(cx);

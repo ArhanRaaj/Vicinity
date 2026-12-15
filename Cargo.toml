@@ -11,6 +11,7 @@ desktop = [
     "dep:fluent-bundle",
     "dep:gpui-kit",
     "dep:reqwest",
+    "dep:tungstenite",
     "dep:unic-langid",
 ]
 
@@ -37,5 +38,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid"
 argon2 = "0.5"
 jsonwebtoken = "9"
 dotenvy = "0.15"
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"], optional = true }
 cpal = { version = "0.15", optional = true }

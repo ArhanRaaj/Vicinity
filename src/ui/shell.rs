@@ -1,4 +1,5 @@
 use crate::ui::components::{audio_waveform, hex_avatar, stat_row, svg_icon, traffic_lights};
+use crate::ui::models::{PresenceStatus, WorkspaceModal};
 use crate::ui::theme::Palette;
 use crate::ui::{
     AuthView, SettingsTab, SpaceRailItem, figma_explore, figma_logo_add, figma_logo_top,
@@ -16,7 +17,7 @@ pub struct RightSummary {
 
 impl AuthView {
     pub fn render_app_shell(
-        &self,
+        &mut self,
         sidebar_title: &str,
         sidebar_content: AnyElement,
         center_content: AnyElement,
@@ -210,7 +211,6 @@ impl AuthView {
                                 cx.listener(|view, _, _, cx| {
                                     view.settings_open = false;
                                     view.active_space = SpaceRailItem::Home;
-                                    view.active_channel = "general";
                                     view.open_dropdown = None;
                                     cx.notify();
                                 }),
@@ -219,22 +219,32 @@ impl AuthView {
                                 "rail-communities",
                                 figma_orb2(),
                                 active_comm,
-                                cx.listener(|view, _, _, cx| {
+                                cx.listener(|view, _, window, cx| {
                                     view.settings_open = false;
                                     view.active_space = SpaceRailItem::Communities;
-                                    view.active_channel = "announcements";
                                     view.open_dropdown = None;
-                                    cx.notify();
+                                    if let Some(first_id) = view.communities.first().map(|c| c.id.clone()) {
+                                        view.select_community(first_id, window, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
                                 }),
                             ))
                             .child(self.rail_image_orb(
                                 "rail-media",
                                 figma_orb3(),
                                 active_media,
-                                cx.listener(|view, _, _, cx| {
+                                cx.listener(|view, _, window, cx| {
                                     view.settings_open = false;
+                                    let second_id = view
+                                        .communities
+                                        .get(1)
+                                        .or_else(|| view.communities.first())
+                                        .map(|c| c.id.clone());
+                                    if let Some(cid) = second_id {
+                                        view.select_community(cid, window, cx);
+                                    }
                                     view.active_space = SpaceRailItem::Media;
-                                    view.active_channel = "development";
                                     view.open_dropdown = None;
                                     cx.notify();
                                 }),
@@ -268,10 +278,8 @@ impl AuthView {
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.88))
                                             .on_click(cx.listener(|view, _, _, cx| {
-                                                view.message =
-                                                    "Custom community spaces are managed from your workspace."
-                                                        .into();
-                                                view.message_is_error = false;
+                                                view.settings_open = false;
+                                                view.active_modal = WorkspaceModal::CreateOrJoinCommunity;
                                                 cx.notify();
                                             }))
                                             .child(
@@ -322,6 +330,19 @@ impl AuthView {
                     .child(sidebar_content),
             );
 
+        let presence_status = self
+            .user
+            .as_ref()
+            .map(|u| PresenceStatus::from_api(&u.presence))
+            .unwrap_or(PresenceStatus::Online);
+        let status_msg = self
+            .user
+            .as_ref()
+            .map(|u| u.status_message.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| presence_status.label().into());
+        let unread_inbox = self.notifications_inbox.iter().filter(|n| !n.read).count();
+
         let user_footer = div()
             .w_full()
             .h(px(58.))
@@ -341,19 +362,47 @@ impl AuthView {
                     .min_w_0()
                     .cursor_pointer()
                     .on_click(cx.listener(|view, _, _, cx| {
-                        view.settings_open = true;
-                        view.active_settings_tab = SettingsTab::MyProfile;
+                        view.active_modal = WorkspaceModal::PresencePicker;
                         view.open_dropdown = None;
                         cx.notify();
                     }))
-                    .child(hex_avatar(24., avatar_img.clone(), p))
                     .child(
                         div()
-                            .text_size(p.fs(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0xffffff))
-                            .truncate()
-                            .child(username.clone()),
+                            .relative()
+                            .child(hex_avatar(24., avatar_img.clone(), p))
+                            .child(
+                                div()
+                                    .w(px(8.))
+                                    .h(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(presence_status.dot_color()))
+                                    .border_1()
+                                    .border_color(rgb(0x1d203e))
+                                    .absolute()
+                                    .right(px(-2.))
+                                    .bottom(px(-1.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(p.fs(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0xffffff))
+                                    .truncate()
+                                    .child(username.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.fs(10.))
+                                    .text_color(rgb(0x9ea1c4))
+                                    .truncate()
+                                    .child(status_msg),
+                            ),
                     ),
             )
             .child(
@@ -530,11 +579,10 @@ impl AuthView {
                     .child(self.top_utility_icon(
                         "top-inbox",
                         IconName::Inbox,
-                        false,
+                        unread_inbox > 0,
                         p,
                         cx.listener(|view, _, _, cx| {
-                            view.settings_open = false;
-                            view.active_channel = "announcements";
+                            view.active_modal = WorkspaceModal::InboxDrawer;
                             cx.notify();
                         }),
                     ))
@@ -553,7 +601,7 @@ impl AuthView {
                     .child(self.top_utility_icon(
                         "top-chat",
                         IconName::MessageCircle,
-                        !self.settings_open,
+                        !self.settings_open && self.active_space == SpaceRailItem::Home,
                         p,
                         cx.listener(|view, _, _, cx| {
                             view.settings_open = false;
@@ -665,8 +713,11 @@ impl AuthView {
                     )),
             );
 
+        let modal_layer = self.render_active_modal(p, cx);
+
         div()
             .size_full()
+            .relative()
             .flex()
             .bg(rgb(p.canvas_bg))
             .child(left_column)
@@ -695,6 +746,7 @@ impl AuthView {
                             .child(right_panel),
                     ),
             )
+            .when_some(modal_layer, |el, modal| el.child(modal))
     }
 
     fn rail_image_orb(

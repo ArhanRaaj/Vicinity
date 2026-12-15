@@ -8,27 +8,31 @@ impl AuthView {
     pub fn render_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
         let is_signup = self.mode == AuthMode::Signup;
-        let heading = if is_signup {
-            self.copy.text("auth-signup-heading")
-        } else {
-            self.copy.text("auth-login-heading")
+        let is_reset = self.mode == AuthMode::PasswordReset;
+        let heading = match self.mode {
+            AuthMode::Signup => self.copy.text("auth-signup-heading"),
+            AuthMode::PasswordReset => "Reset your password".into(),
+            AuthMode::Login => self.copy.text("auth-login-heading"),
         };
-        let subtitle = if is_signup {
-            self.copy.text("auth-signup-subtitle")
-        } else {
-            self.copy.text("auth-login-subtitle")
+        let subtitle = match self.mode {
+            AuthMode::Signup => self.copy.text("auth-signup-subtitle"),
+            AuthMode::PasswordReset => {
+                "Enter your email, verification code, and new password (12+ chars).".into()
+            }
+            AuthMode::Login => self.copy.text("auth-login-subtitle"),
         };
         let action_label = if self.busy {
             self.copy.text("auth-connecting")
-        } else if is_signup {
-            self.copy.text("auth-create-account")
         } else {
-            self.copy.text("auth-sign-in")
+            match self.mode {
+                AuthMode::Signup => self.copy.text("auth-create-account"),
+                AuthMode::PasswordReset => "Reset Password".into(),
+                AuthMode::Login => self.copy.text("auth-sign-in"),
+            }
         };
-        let switch_label = if is_signup {
-            self.copy.text("auth-signup-switch")
-        } else {
-            self.copy.text("auth-login-switch")
+        let switch_label = match self.mode {
+            AuthMode::Signup | AuthMode::PasswordReset => self.copy.text("auth-signup-switch"),
+            AuthMode::Login => self.copy.text("auth-login-switch"),
         };
 
         div()
@@ -186,13 +190,31 @@ impl AuthView {
                                 false,
                                 p,
                             ))
-                            .child(labeled_input(
-                                &self.copy.text("auth-password"),
-                                &self.password,
-                                true,
-                                false,
-                                p,
-                            ))
+                            .when(is_reset, |el| {
+                                el.child(labeled_input(
+                                    "Reset Verification Code (e.g. 649201)",
+                                    &self.reset_code_input,
+                                    false,
+                                    false,
+                                    p,
+                                ))
+                                .child(labeled_input(
+                                    "New Password (at least 12 characters)",
+                                    &self.new_password,
+                                    true,
+                                    false,
+                                    p,
+                                ))
+                            })
+                            .when(!is_reset, |el| {
+                                el.child(labeled_input(
+                                    &self.copy.text("auth-password"),
+                                    &self.password,
+                                    true,
+                                    false,
+                                    p,
+                                ))
+                            })
                             .when(is_signup, |el| {
                                 el.child(labeled_input(
                                     &self.copy.text("auth-confirm-password"),
@@ -266,17 +288,37 @@ impl AuthView {
                             )
                             .child(
                                 div()
-                                    .id("switch-auth")
                                     .w_full()
-                                    .py(px(6.))
+                                    .py(px(4.))
                                     .flex()
-                                    .justify_center()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(0xc884ff))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(rgb(0xffffff)))
-                                    .on_click(cx.listener(|view, _, _, cx| view.switch_mode(cx)))
-                                    .child(switch_label),
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id("switch-auth")
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(0xc884ff))
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(rgb(0xffffff)))
+                                            .on_click(cx.listener(|view, _, _, cx| view.switch_mode(cx)))
+                                            .child(switch_label),
+                                    )
+                                    .when(!is_reset, |el| {
+                                        el.child(
+                                            div()
+                                                .id("forgot-pw-link")
+                                                .text_size(px(12.))
+                                                .text_color(rgb(0x9ea1c4))
+                                                .cursor_pointer()
+                                                .hover(|s| s.text_color(rgb(0xffffff)))
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.mode = AuthMode::PasswordReset;
+                                                    view.message.clear();
+                                                    cx.notify();
+                                                }))
+                                                .child("Forgot password?"),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()

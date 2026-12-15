@@ -1,6 +1,9 @@
+pub mod api;
 pub mod auth;
 pub mod components;
 pub mod mic;
+pub mod modals;
+pub mod models;
 pub mod settings;
 pub mod shell;
 pub mod theme;
@@ -10,6 +13,7 @@ use crate::i18n::I18n;
 use gpui_kit::component::{input::InputState, slider::SliderState};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use theme::{AccentColor, MessageDensity, Palette, ThemePreference};
 
@@ -124,6 +128,7 @@ pub fn auth_background() -> Arc<Image> {
 pub enum AuthMode {
     Login,
     Signup,
+    PasswordReset,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,7 +200,7 @@ pub struct PasswordPayload {
     pub new_password: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct PublicUser {
     pub id: String,
@@ -215,6 +220,8 @@ pub struct PublicUser {
     pub about_me: String,
     #[serde(default)]
     pub banner_url: String,
+    #[serde(default)]
+    pub email_verified: bool,
 }
 
 fn default_presence() -> String {
@@ -425,21 +432,14 @@ pub struct LocalProfileCache {
     pub banner_preset: usize,
 }
 
-#[derive(Clone)]
-pub struct ChatMessage {
-    pub author: String,
-    pub handle: String,
-    pub time: String,
-    pub channel: String,
-    pub body: String,
-}
-
 pub struct AuthView {
+    // Auth & recovery inputs
     pub copy: I18n,
     pub mode: AuthMode,
     pub email: Entity<InputState>,
     pub password: Entity<InputState>,
     pub confirm_password: Entity<InputState>,
+    pub reset_code_input: Entity<InputState>,
     pub country: String,
     pub country_index: usize,
 
@@ -450,6 +450,8 @@ pub struct AuthView {
     pub phone: Entity<InputState>,
     pub about_me: Entity<InputState>,
     pub banner_url: Entity<InputState>,
+    pub verify_code_input: Entity<InputState>,
+    pub status_message_input: Entity<InputState>,
 
     // Security inputs
     pub current_password: Entity<InputState>,
@@ -459,6 +461,28 @@ pub struct AuthView {
     // Global search & workspace composer
     pub search_query: Entity<InputState>,
     pub chat_input: Entity<InputState>,
+    pub edit_message_input: Entity<InputState>,
+    pub thread_reply_input: Entity<InputState>,
+
+    // Community, Channel, Poll, Moderation & DM inputs
+    pub new_comm_name: Entity<InputState>,
+    pub new_comm_desc: Entity<InputState>,
+    pub join_invite_input: Entity<InputState>,
+    pub comm_edit_name: Entity<InputState>,
+    pub comm_edit_desc: Entity<InputState>,
+    pub comm_blocked_words: Entity<InputState>,
+    pub new_channel_name: Entity<InputState>,
+    pub new_channel_cat: Entity<InputState>,
+    pub new_channel_topic: Entity<InputState>,
+    pub new_role_name: Entity<InputState>,
+    pub poll_question_input: Entity<InputState>,
+    pub poll_opt1_input: Entity<InputState>,
+    pub poll_opt2_input: Entity<InputState>,
+    pub poll_opt3_input: Entity<InputState>,
+    pub friend_email_input: Entity<InputState>,
+    pub dm_input: Entity<InputState>,
+    pub group_dm_title_input: Entity<InputState>,
+    pub report_reason_input: Entity<InputState>,
 
     // Sliders
     pub text_size_slider: Entity<SliderState>,
@@ -479,13 +503,17 @@ pub struct AuthView {
     pub settings_open: bool,
     pub active_settings_tab: SettingsTab,
     pub active_space: SpaceRailItem,
-    pub active_channel: &'static str,
+    pub active_channel: String,
+    pub active_community_id: String,
+    pub active_channel_id: String,
     pub mic_muted: bool,
     pub deafened: bool,
     pub _mic_monitor: mic::MicMonitor,
     pub mic_levels: [f32; mic::WAVEFORM_BARS],
     pub mic_rms: f32,
     pub _mic_task: Option<Task<()>>,
+    pub ws_connected: bool,
+    pub _ws_task: Option<Task<()>>,
     pub open_dropdown: Option<&'static str>,
     pub banner_preset: usize,
     pub custom_avatar: Option<Arc<Image>>,
@@ -507,8 +535,34 @@ pub struct AuthView {
     pub voice: VoiceSettings,
     pub saved_voice: VoiceSettings,
 
-    // Workspace messages
-    pub messages: Vec<ChatMessage>,
+    // Workspace rich state
+    pub communities: Vec<models::Community>,
+    pub channels: Vec<models::Channel>,
+    pub rich_messages: Vec<models::RichMessage>,
+    pub audit_logs: Vec<models::AuditEntry>,
+    pub reports: Vec<models::ModReport>,
+    pub friends: Vec<models::Friend>,
+    pub friends_filter: models::FriendsFilter,
+    pub dm_threads: Vec<models::DmThread>,
+    pub active_dm_thread_id: Option<String>,
+    pub notifications_inbox: Vec<models::NotificationItem>,
+    pub muted_communities: HashSet<String>,
+    pub muted_channels: HashSet<String>,
+    pub pending_attachments: Vec<models::AttachmentItem>,
+    pub attachment_preview_cache: HashMap<String, Arc<Image>>,
+    pub active_modal: models::WorkspaceModal,
+    pub replying_to_message_id: Option<String>,
+    pub editing_message_id: Option<String>,
+    pub emoji_picker_for_msg: Option<String>,
+    pub new_channel_kind: models::ChannelKind,
+    pub new_channel_slow_mode: u32,
+    pub new_channel_private: bool,
+    pub new_channel_nsfw: bool,
+    pub active_voice_channel_id: Option<String>,
+    pub voice_camera_on: bool,
+    pub voice_screenshare_on: bool,
+    pub voice_participants: Vec<models::VoiceParticipant>,
+    pub last_sent_at: HashMap<String, u64>,
 }
 
 impl AuthView {

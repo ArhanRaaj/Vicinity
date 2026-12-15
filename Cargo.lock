@@ -7980,9 +7980,12 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.8.8",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 1.0.69",
  "utf-8",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -8207,6 +8210,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "base64 0.22.1",
  "cpal",
  "dotenvy",
  "fluent-bundle",
@@ -8218,6 +8222,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower-http",
+ "tungstenite",
  "unic-langid",
  "uuid",
 ]

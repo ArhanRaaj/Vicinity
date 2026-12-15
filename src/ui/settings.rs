@@ -287,6 +287,7 @@ impl AuthView {
     fn settings_right_summary(&self, p: Palette, cx: &App) -> RightSummary {
         match self.active_settings_tab {
             SettingsTab::MyProfile => {
+                let email_verified = self.user.as_ref().is_some_and(|u| u.email_verified);
                 let has_phone = !self.phone.read(cx).value().trim().is_empty()
                     || self
                         .user
@@ -297,7 +298,11 @@ impl AuthView {
                 RightSummary {
                     title: "Account Status",
                     rows: vec![
-                        ("Email", "Verified".into(), p.status_green),
+                        (
+                            "Email",
+                            if email_verified { "Verified" } else { "Unverified" }.into(),
+                            if email_verified { p.status_green } else { p.status_amber },
+                        ),
                         (
                             "Two-factor",
                             if two_fa { "On" } else { "Off" }.into(),
@@ -669,7 +674,34 @@ impl AuthView {
                             .child(labeled_input("Email", &self.profile_email, false, false, p))
                             .child(labeled_input("Phone", &self.phone, false, false, p)),
                     )
-                    .child(labeled_input("About me", &self.about_me, false, true, p)),
+                    .child(labeled_input("About me", &self.about_me, false, true, p))
+                    .when(!self.user.as_ref().is_some_and(|u| u.email_verified), |el| {
+                        el.child(divider(p)).child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_end()
+                                .gap(px(12.))
+                                .child(
+                                    div().flex_1().child(labeled_input(
+                                        "Email Verification Code (enter 6-digit code e.g. 482910)",
+                                        &self.verify_code_input,
+                                        false,
+                                        false,
+                                        p,
+                                    )),
+                                )
+                                .child(primary_btn(
+                                    "verify-email-btn",
+                                    "Verify Email",
+                                    false,
+                                    p,
+                                    cx.listener(|view, _, window, cx| {
+                                        view.verify_email_code(window, cx);
+                                    }),
+                                )),
+                        )
+                    }),
             )
             .child(
                 card(p)
@@ -765,17 +797,13 @@ impl AuthView {
                                     cx.listener(|view, _, _, cx| {
                                         if !view.confirm_deactivate_step {
                                             view.confirm_deactivate_step = true;
-                                            view.message = "Click 'Confirm deactivate?' again to sign out and pause your account.".into();
+                                            view.message = "Click 'Confirm deactivate?' again to pause your account.".into();
                                             view.message_is_error = false;
+                                            cx.notify();
                                         } else {
                                             view.confirm_deactivate_step = false;
-                                            view.user = None;
-                                            view.session_token = None;
-                                            view.settings_open = false;
-                                            view.message = "Your session has been deactivated and signed out.".into();
-                                            view.message_is_error = false;
+                                            view.execute_deactivate_account(cx);
                                         }
-                                        cx.notify();
                                     }),
                                 ))
                                 .child(danger_btn(
@@ -789,14 +817,13 @@ impl AuthView {
                                     cx.listener(|view, _, _, cx| {
                                         if !view.confirm_delete_step {
                                             view.confirm_delete_step = true;
-                                            view.message = "Permanent deletion requires confirmation. Click 'Confirm delete?' to proceed or Cancel.".into();
+                                            view.message = "Permanent deletion requires confirmation. Click 'Confirm delete?' to delete now or Cancel.".into();
                                             view.message_is_error = true;
+                                            cx.notify();
                                         } else {
                                             view.confirm_delete_step = false;
-                                            view.message = "Account deletion request queued for verification via your email.".into();
-                                            view.message_is_error = false;
+                                            view.execute_delete_account(cx);
                                         }
-                                        cx.notify();
                                     }),
                                 )),
                         ),
@@ -807,28 +834,40 @@ impl AuthView {
                     .w_full()
                     .flex()
                     .items_center()
-                    .justify_end()
+                    .justify_between()
                     .gap(px(10.))
                     .child(secondary_btn(
-                        "profile-cancel",
-                        "Cancel",
+                        "profile-sign-out",
+                        "Sign out",
                         p,
-                        cx.listener(|view, _, window, cx| {
-                            view.sync_profile_inputs(window, cx);
-                            view.confirm_delete_step = false;
-                            view.confirm_deactivate_step = false;
-                            view.message = "Profile edits reverted.".into();
-                            view.message_is_error = false;
-                            cx.notify();
-                        }),
+                        cx.listener(|view, _, _, cx| view.sign_out_clean(cx)),
                     ))
-                    .child(primary_btn(
-                        "profile-save",
-                        if self.busy { "Saving…" } else { "Save changes" },
-                        self.busy,
-                        p,
-                        cx.listener(|view, _, _, cx| view.save_profile(cx)),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(secondary_btn(
+                                "profile-cancel",
+                                "Cancel",
+                                p,
+                                cx.listener(|view, _, window, cx| {
+                                    view.sync_profile_inputs(window, cx);
+                                    view.confirm_delete_step = false;
+                                    view.confirm_deactivate_step = false;
+                                    view.message = "Profile edits reverted.".into();
+                                    view.message_is_error = false;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(primary_btn(
+                                "profile-save",
+                                if self.busy { "Saving…" } else { "Save changes" },
+                                self.busy,
+                                p,
+                                cx.listener(|view, _, _, cx| view.save_profile(cx)),
+                            )),
+                    ),
             )
     }
 
@@ -1055,10 +1094,7 @@ impl AuthView {
                                             "Log out",
                                             p,
                                             cx.listener(move |view, _, _, cx| {
-                                                view.security.sessions.retain(|s| s.id != sid);
-                                                view.message = "Device signed out.".into();
-                                                view.message_is_error = false;
-                                                cx.notify();
+                                                view.revoke_single_session(sid.to_owned(), cx);
                                             }),
                                         )
                                         .into_any_element()
@@ -1071,10 +1107,7 @@ impl AuthView {
                             "Log out of all other sessions",
                             p,
                             cx.listener(|view, _, _, cx| {
-                                view.security.sessions.retain(|s| s.current);
-                                view.message = "All other sessions have been signed out.".into();
-                                view.message_is_error = false;
-                                cx.notify();
+                                view.revoke_other_sessions(cx);
                             }),
                         )),
                     ),
