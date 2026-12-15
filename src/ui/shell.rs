@@ -28,6 +28,12 @@ impl AuthView {
         let display_name = self.current_display_name(cx);
         let username = self.current_username(cx);
         let avatar_img = self.active_avatar();
+        let community_count = self.communities.len() as f32;
+        let pocket_extra = if community_count > 0. {
+            community_count * 44. + 38.
+        } else {
+            0.
+        };
 
         // Exact Figma curved dock pocket on the 76px rail (`Bar` path)
         let curved_rail_pocket = canvas(
@@ -42,8 +48,10 @@ impl AuthView {
                 let x_edge = x0 + px(11.);
                 let top_start = y0 + px(36.);
                 let pocket_top = y0 + px(124.);
-                let pocket_bot = y0 + px(414.);
-                let bot_end = y0 + px(508.);
+                let pocket_bot = px((y0.as_f32() + 414. + pocket_extra)
+                    .min(y0.as_f32() + h.as_f32() - 118.));
+                let bot_end =
+                    px((pocket_bot.as_f32() + 94.).min(y0.as_f32() + h.as_f32() - 18.));
 
                 let mut fill = PathBuilder::fill();
                 fill.move_to(point(x_seam, y0));
@@ -199,8 +207,10 @@ impl AuthView {
                         div()
                             .absolute()
                             .top(px(132.))
+                            .bottom(px(6.))
                             .left_0()
                             .w_full()
+                            .overflow_y_scrollbar()
                             .flex()
                             .flex_col()
                             .gap(px(22.))
@@ -297,7 +307,7 @@ impl AuthView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
-                                    .children(self.communities.iter().take(7).enumerate().map(
+                                    .children(self.communities.iter().enumerate().map(
                                         |(i, comm)| {
                                             let cid = comm.id.clone();
                                             let active = self.active_community_id == comm.id
