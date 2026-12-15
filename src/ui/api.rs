@@ -1,6 +1,6 @@
 use crate::ui::models::{
     AttachmentItem, AuditEntry, Channel, ChannelKind, Community, DmMessage, DmThread, Friend,
-    LocalWorkspaceCache, ModReport, Poll, Reaction, RichMessage, Role,
+    LocalWorkspaceCache, ModReport, Poll, Reaction, RichMessage, Role, ThreadReply,
 };
 use crate::ui::{API_BASE_URL, PublicUser};
 use base64::Engine as _;
@@ -65,6 +65,8 @@ pub struct ApiMessageRow {
     pub attachments_json: String,
     pub reactions_json: String,
     pub poll_json: String,
+    #[serde(default)]
+    pub thread_replies_json: String,
     pub created_at: String,
 }
 
@@ -143,6 +145,7 @@ pub enum WsInboundEvent {
     MessageDeleted { id: String, channel_id: String },
     ChannelCreated(Channel),
     PresenceUpdated { user_id: String, presence: String, status_message: String },
+    TypingStarted { channel_id: String, username: String },
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -257,6 +260,11 @@ pub fn convert_message(row: ApiMessageRow) -> RichMessage {
     } else {
         serde_json::from_str(&row.poll_json).ok()
     };
+    let thread_replies: Vec<ThreadReply> = if row.thread_replies_json.trim().is_empty() {
+        vec![]
+    } else {
+        serde_json::from_str(&row.thread_replies_json).unwrap_or_default()
+    };
     RichMessage {
         id: row.id,
         channel_id: row.channel_id,
@@ -285,7 +293,7 @@ pub fn convert_message(row: ApiMessageRow) -> RichMessage {
         attachments,
         reactions,
         poll,
-        thread_replies: vec![],
+        thread_replies,
     }
 }
 
@@ -852,6 +860,62 @@ pub fn api_upload_file(
     }
 }
 
+pub fn api_send_typing(token: &str, channel_id: &str) {
+    let _ = send_req(
+        reqwest::Method::POST,
+        &format!("/api/channels/{channel_id}/typing"),
+        token,
+        None,
+    );
+}
+
+pub fn api_add_thread_reply(token: &str, msg_id: &str, body: &str) {
+    let _ = send_req(
+        reqwest::Method::POST,
+        &format!("/api/messages/{msg_id}/thread"),
+        token,
+        Some(serde_json::json!({ "body": body })),
+    );
+}
+
+pub fn api_transfer_ownership(token: &str, community_id: &str, new_owner_id: &str) {
+    let _ = send_req(
+        reqwest::Method::POST,
+        &format!("/api/communities/{community_id}/transfer-owner"),
+        token,
+        Some(serde_json::json!({ "new_owner_id": new_owner_id })),
+    );
+}
+
+pub fn api_assign_member_roles(token: &str, community_id: &str, user_id: &str, role_ids: &[String]) {
+    let _ = send_req(
+        reqwest::Method::PUT,
+        &format!("/api/communities/{community_id}/members/{user_id}/roles"),
+        token,
+        Some(serde_json::json!({
+            "role_ids_json": serde_json::to_string(role_ids).unwrap_or_else(|_| "[]".into())
+        })),
+    );
+}
+
+pub fn api_leave_community(token: &str, community_id: &str) {
+    let _ = send_req(
+        reqwest::Method::POST,
+        &format!("/api/communities/{community_id}/leave"),
+        token,
+        None,
+    );
+}
+
+pub fn api_delete_community(token: &str, community_id: &str) {
+    let _ = send_req(
+        reqwest::Method::DELETE,
+        &format!("/api/communities/{community_id}"),
+        token,
+        None,
+    );
+}
+
 pub fn spawn_ws_listener() -> mpsc::Receiver<WsInboundEvent> {
     let (tx, rx) = mpsc::channel();
     let ws_url = API_BASE_URL
@@ -916,6 +980,18 @@ pub fn spawn_ws_listener() -> mpsc::Receiver<WsInboundEvent> {
                                                 presence,
                                                 status_message,
                                             });
+                                        }
+                                    }
+                                    "TypingStarted" => {
+                                        if let Some(d) = data {
+                                            let channel_id = d.get("channel_id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                                            let username = d.get("username").and_then(|v| v.as_str()).unwrap_or("Someone").to_owned();
+                                            if !channel_id.is_empty() {
+                                                let _ = tx.send(WsInboundEvent::TypingStarted {
+                                                    channel_id,
+                                                    username,
+                                                });
+                                            }
                                         }
                                     }
                                     _ => {}

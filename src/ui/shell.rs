@@ -1,5 +1,5 @@
 use crate::ui::components::{audio_waveform, hex_avatar, stat_row, svg_icon, traffic_lights};
-use crate::ui::models::{PresenceStatus, WorkspaceModal};
+use crate::ui::models::{PresenceStatus, RightPanelMode, WorkspaceModal};
 use crate::ui::theme::Palette;
 use crate::ui::{
     AuthView, SettingsTab, SpaceRailItem, figma_explore, figma_logo_add, figma_logo_top,
@@ -289,6 +289,86 @@ impl AuthView {
                                                     .object_fit(ObjectFit::Contain),
                                             ),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(8.))
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .children(self.communities.iter().take(7).enumerate().map(
+                                        |(i, comm)| {
+                                            let cid = comm.id.clone();
+                                            let active = self.active_community_id == comm.id
+                                                && !self.settings_open
+                                                && self.active_space == SpaceRailItem::Communities;
+                                            let initial = comm
+                                                .name
+                                                .chars()
+                                                .next()
+                                                .unwrap_or('V')
+                                                .to_uppercase()
+                                                .to_string();
+                                            div()
+                                                .w_full()
+                                                .h(px(38.))
+                                                .pl(px(22.))
+                                                .relative()
+                                                .flex()
+                                                .items_center()
+                                                .when(active, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .w(px(4.))
+                                                            .h(px(26.))
+                                                            .rounded_full()
+                                                            .bg(rgb(0xffffff))
+                                                            .absolute()
+                                                            .left(px(4.)),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(("rail-community", i))
+                                                        .w(px(32.))
+                                                        .h(px(32.))
+                                                        .rounded_full()
+                                                        .bg(rgb(comm.icon_color))
+                                                        .border_1()
+                                                        .border_color(rgb(if active {
+                                                            0xffffff
+                                                        } else {
+                                                            0xffffff30
+                                                        }))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.opacity(0.9))
+                                                        .on_click(cx.listener(
+                                                            move |view, _, window, cx| {
+                                                                view.settings_open = false;
+                                                                view.active_space =
+                                                                    SpaceRailItem::Communities;
+                                                                view.open_dropdown = None;
+                                                                view.select_community(
+                                                                    cid.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(rgb(0xffffff))
+                                                                .child(initial),
+                                                        ),
+                                                )
+                                        },
+                                    )),
                             ),
                     ),
             );
@@ -491,6 +571,13 @@ impl AuthView {
             );
 
         // Rich purple-lavender glass underlay behind the left 300px Side Menu
+        let voice_room_name = self
+            .active_voice_channel_id
+            .as_ref()
+            .and_then(|id| self.channels.iter().find(|c| &c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Voice Room".into());
+
         let left_column = div()
             .w(px(300.))
             .h_full()
@@ -504,6 +591,97 @@ impl AuthView {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().flex().child(rail).child(nav_sidebar))
+            .when(self.active_voice_channel_id.is_some(), |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .bg(rgb(0x183326))
+                        .border_t_1()
+                        .border_color(rgba(0x3fd8a240))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(7.))
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(p.status_green)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.fs(11.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(p.status_green))
+                                        .child("Voice Connected"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.fs(10.5))
+                                        .text_color(rgb(p.sidebar_text_muted))
+                                        .truncate()
+                                        .child(format!("· {voice_room_name}")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(self.voice_dock_button(
+                                    "voice-cam",
+                                    if self.voice_camera_on {
+                                        IconName::Video
+                                    } else {
+                                        IconName::VideoOff
+                                    },
+                                    self.voice_camera_on,
+                                    p,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.voice_camera_on = !view.voice_camera_on;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(self.voice_dock_button(
+                                    "voice-screen",
+                                    if self.voice_screenshare_on {
+                                        IconName::Monitor
+                                    } else {
+                                        IconName::MonitorOff
+                                    },
+                                    self.voice_screenshare_on,
+                                    p,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.voice_screenshare_on = !view.voice_screenshare_on;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(self.voice_dock_button(
+                                    "voice-disconnect",
+                                    IconName::PhoneOff,
+                                    false,
+                                    p,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.active_voice_channel_id = None;
+                                        view.voice_participants.clear();
+                                        view.voice_screenshare_on = false;
+                                        view.voice_camera_on = false;
+                                        view.set_message("Disconnected from voice.", false, cx);
+                                        view.persist_workspace();
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+            })
             .child(audio_waveform(self.mic_muted, self.deafened, &self.mic_levels, p))
             .child(user_footer);
 
@@ -577,6 +755,21 @@ impl AuthView {
                     .items_center()
                     .justify_between()
                     .child(self.top_utility_icon(
+                        "top-members",
+                        IconName::Users,
+                        self.right_panel_mode == RightPanelMode::MemberList,
+                        p,
+                        cx.listener(|view, _, _, cx| {
+                            view.right_panel_mode =
+                                if view.right_panel_mode == RightPanelMode::MemberList {
+                                    RightPanelMode::ProfileSummary
+                                } else {
+                                    RightPanelMode::MemberList
+                                };
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.top_utility_icon(
                         "top-inbox",
                         IconName::Inbox,
                         unread_inbox > 0,
@@ -624,7 +817,7 @@ impl AuthView {
                     )),
             );
 
-        let right_panel = div()
+        let profile_panel = div()
             .w(px(240.))
             .h_full()
             .flex_shrink_0()
@@ -713,6 +906,14 @@ impl AuthView {
                     )),
             );
 
+        let right_panel = if self.right_panel_mode == RightPanelMode::MemberList
+            && self.active_space != SpaceRailItem::Home
+        {
+            self.render_member_panel(p, cx).into_any_element()
+        } else {
+            profile_panel.into_any_element()
+        };
+
         let modal_layer = self.render_active_modal(p, cx);
 
         div()
@@ -747,6 +948,245 @@ impl AuthView {
                     ),
             )
             .when_some(modal_layer, |el, modal| el.child(modal))
+    }
+
+    fn render_member_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let cid = self.active_community_id.clone();
+        let comm = self.communities.iter().find(|c| c.id == cid).cloned();
+        let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+
+        let mut members: Vec<(String, String, PresenceStatus, Vec<String>)> = Vec::new();
+        if let Some(c) = &comm {
+            for m in &c.members {
+                if m.banned {
+                    continue;
+                }
+                members.push((
+                    m.user_id.clone(),
+                    m.display_name.clone(),
+                    m.presence,
+                    m.role_ids.clone(),
+                ));
+            }
+        }
+        if let Some(user) = &self.user {
+            if !members.iter().any(|m| m.0 == user.id) {
+                members.push((
+                    user.id.clone(),
+                    self.current_display_name(cx),
+                    PresenceStatus::from_api(&user.presence),
+                    vec![],
+                ));
+            }
+        }
+        let chan_ids: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| c.community_id == cid)
+            .map(|c| c.id.clone())
+            .collect();
+        for msg in &self.rich_messages {
+            if chan_ids.contains(&msg.channel_id) && !members.iter().any(|m| m.1 == msg.author) {
+                members.push((
+                    msg.author.clone(),
+                    msg.author.clone(),
+                    PresenceStatus::Online,
+                    vec![],
+                ));
+            }
+        }
+        for vp in &self.voice_participants {
+            if !members.iter().any(|m| m.1 == vp.name) {
+                members.push((
+                    vp.handle.clone(),
+                    vp.name.clone(),
+                    PresenceStatus::Online,
+                    vec![],
+                ));
+            }
+        }
+
+        let roles = comm
+            .as_ref()
+            .map(|c| {
+                let mut r = c.roles.clone();
+                r.sort_by_key(|role| role.position);
+                r
+            })
+            .unwrap_or_default();
+
+        let mut sections: Vec<(String, u32, Vec<(String, String, PresenceStatus)>)> = Vec::new();
+        let mut assigned: Vec<String> = Vec::new();
+        for role in &roles {
+            let rows: Vec<(String, String, PresenceStatus)> = members
+                .iter()
+                .filter(|m| !assigned.contains(&m.0) && m.3.contains(&role.id))
+                .map(|m| (m.0.clone(), m.1.clone(), m.2))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            for row in &rows {
+                assigned.push(row.0.clone());
+            }
+            sections.push((role.name.to_uppercase(), role.color, rows));
+        }
+
+        let mut online_rows = Vec::new();
+        let mut offline_rows = Vec::new();
+        for m in &members {
+            if assigned.contains(&m.0) {
+                continue;
+            }
+            let row = (m.0.clone(), m.1.clone(), m.2);
+            if m.2 == PresenceStatus::Invisible {
+                offline_rows.push(row);
+            } else {
+                online_rows.push(row);
+            }
+        }
+        if !online_rows.is_empty() {
+            sections.push(("ONLINE".into(), p.status_green, online_rows));
+        }
+        if !offline_rows.is_empty() {
+            sections.push(("OFFLINE".into(), p.text_muted, offline_rows));
+        }
+
+        let total = members.len();
+
+        div()
+            .w(px(240.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(p.right_panel_bg))
+            .border_l_1()
+            .border_color(rgb(p.right_panel_border))
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .w_full()
+                    .pb(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(p.fs(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(p.text_secondary))
+                            .child("MEMBERS"),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(rgb(p.card_bg))
+                            .text_size(p.fs(10.))
+                            .text_color(rgb(p.text_muted))
+                            .child(total.to_string()),
+                    ),
+            )
+            .children(sections.into_iter().enumerate().map(|(si, (title, color, rows))| {
+                let count = rows.len();
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .px(px(4.))
+                            .py(px(2.))
+                            .text_size(p.fs(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(color))
+                            .child(format!("{title} — {count}")),
+                    )
+                    .children(rows.into_iter().enumerate().map(|(mi, (uid, name, presence))| {
+                        let uid_click = uid.clone();
+                        let is_self_row = uid == self_id;
+                        let initial = name
+                            .chars()
+                            .next()
+                            .unwrap_or('V')
+                            .to_uppercase()
+                            .to_string();
+                        div()
+                            .id(("member-row", si * 64 + mi))
+                            .w_full()
+                            .px(px(4.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.sidebar_hover)))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.active_modal =
+                                    WorkspaceModal::MemberProfile(uid_click.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .w(px(22.))
+                                            .h(px(22.))
+                                            .rounded_full()
+                                            .bg(rgb(color))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(if color == p.text_muted {
+                                                0xffffff
+                                            } else {
+                                                0x1a1b2e
+                                            }))
+                                            .child(initial),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(8.))
+                                            .h(px(8.))
+                                            .rounded_full()
+                                            .bg(rgb(presence.dot_color()))
+                                            .border_1()
+                                            .border_color(rgb(p.right_panel_bg))
+                                            .absolute()
+                                            .right(px(-1.))
+                                            .bottom(px(-1.)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.fs(12.))
+                                    .text_color(rgb(p.text_primary))
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .when(is_self_row, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(p.fs(8.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(p.accent_secondary))
+                                        .child("YOU"),
+                                )
+                            })
+                    }))
+            }))
     }
 
     fn rail_image_orb(
@@ -793,6 +1233,35 @@ impl AuthView {
                             .object_fit(ObjectFit::Contain),
                     ),
             )
+    }
+
+    fn voice_dock_button(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        active: bool,
+        p: Palette,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .w(px(28.))
+            .h(px(24.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(rgb(if active { 0x2c5a45 } else { 0x1d203e }))
+            .border_1()
+            .border_color(rgba(0x3fd8a240))
+            .hover(|s| s.opacity(0.88))
+            .on_click(on_click)
+            .child(svg_icon(
+                icon,
+                13.,
+                if active { p.status_green } else { 0xa9abc8 },
+            ))
     }
 
     fn top_utility_icon(

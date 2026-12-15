@@ -100,6 +100,7 @@ struct MessageRow {
     attachments_json: String,
     reactions_json: String,
     poll_json: String,
+    thread_replies_json: String,
     created_at: String,
 }
 
@@ -172,6 +173,7 @@ enum Event {
     MessageDeleted { id: Uuid, channel_id: Uuid },
     ChannelCreated(ChannelRow),
     PresenceUpdated { user_id: Uuid, presence: String, status_message: String },
+    TypingStarted { channel_id: Uuid, username: String },
 }
 
 #[derive(Deserialize)]
@@ -348,6 +350,21 @@ struct ModerateMemberRequest {
 }
 
 #[derive(Deserialize)]
+struct TransferOwnerRequest {
+    new_owner_id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct AssignRolesRequest {
+    role_ids_json: String,
+}
+
+#[derive(Deserialize)]
+struct ThreadReplyRequest {
+    body: String,
+}
+
+#[derive(Deserialize)]
 struct CreateReportRequest {
     community_id: Uuid,
     target: String,
@@ -440,7 +457,9 @@ async fn main() {
         .route("/api/communities/:id/leave", post(leave_community))
         .route("/api/communities/:id/invites", post(create_invite))
         .route("/api/communities/join-invite/:code", post(join_by_invite))
+        .route("/api/communities/:id/transfer-owner", post(transfer_ownership))
         .route("/api/communities/:id/members", get(list_members))
+        .route("/api/communities/:id/members/:user_id/roles", put(assign_member_roles))
         .route("/api/communities/:id/moderate", post(moderate_member))
         .route("/api/communities/:id/audit-logs", get(list_audit_logs))
         .route("/api/communities/:id/reports", get(list_reports))
@@ -449,11 +468,13 @@ async fn main() {
         .route("/api/communities/:id/channels", get(list_community_channels).post(create_channel))
         .route("/api/channels", get(list_channels))
         .route("/api/channels/:id", put(update_channel).delete(delete_channel))
+        .route("/api/channels/:channel_id/typing", post(send_typing))
         .route("/api/channels/:channel_id/messages", get(list_messages).post(create_message))
         .route("/api/messages/:id", put(edit_message).delete(delete_message))
         .route("/api/messages/:id/react", post(react_message))
         .route("/api/messages/:id/pin", post(pin_message))
         .route("/api/messages/:id/vote", post(vote_poll))
+        .route("/api/messages/:id/thread", post(add_thread_reply))
         .route("/api/search", get(search_messages))
         .route("/api/friends", get(list_friends))
         .route("/api/friends/request", post(request_friend))
@@ -500,7 +521,8 @@ async fn initialize_database(db: &PgPool) -> Result<(), sqlx::Error> {
         "CREATE TABLE IF NOT EXISTS community_invites (code TEXT PRIMARY KEY, community_id UUID NOT NULL, creator_id UUID NOT NULL, uses INT NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS roles (id UUID PRIMARY KEY, community_id UUID NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#a855f7', position INT NOT NULL DEFAULT 0, permissions_json TEXT NOT NULL DEFAULT '{}')",
         "CREATE TABLE IF NOT EXISTS channels (id UUID PRIMARY KEY, community_id UUID NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'TEXT CHANNELS', kind TEXT NOT NULL DEFAULT 'text', topic TEXT NOT NULL DEFAULT '', slow_mode_secs INT NOT NULL DEFAULT 0, is_private BOOLEAN NOT NULL DEFAULT FALSE, is_nsfw BOOLEAN NOT NULL DEFAULT FALSE, position INT NOT NULL DEFAULT 0)",
-        "CREATE TABLE IF NOT EXISTS messages (id UUID PRIMARY KEY, channel_id UUID NOT NULL, community_id UUID NOT NULL, author_id UUID, author TEXT NOT NULL, author_handle TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, reply_to_id UUID, pinned BOOLEAN NOT NULL DEFAULT FALSE, edited_at TEXT NOT NULL DEFAULT '', deleted BOOLEAN NOT NULL DEFAULT FALSE, attachments_json TEXT NOT NULL DEFAULT '[]', reactions_json TEXT NOT NULL DEFAULT '[]', poll_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS messages (id UUID PRIMARY KEY, channel_id UUID NOT NULL, community_id UUID NOT NULL, author_id UUID, author TEXT NOT NULL, author_handle TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, reply_to_id UUID, pinned BOOLEAN NOT NULL DEFAULT FALSE, edited_at TEXT NOT NULL DEFAULT '', deleted BOOLEAN NOT NULL DEFAULT FALSE, attachments_json TEXT NOT NULL DEFAULT '[]', reactions_json TEXT NOT NULL DEFAULT '[]', poll_json TEXT NOT NULL DEFAULT '', thread_replies_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)",
+        "ALTER TABLE messages ADD COLUMN IF NOT EXISTS thread_replies_json TEXT NOT NULL DEFAULT '[]'",
         "CREATE TABLE IF NOT EXISTS audit_logs (id UUID PRIMARY KEY, community_id UUID NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS reports (id UUID PRIMARY KEY, community_id UUID NOT NULL, reporter_id UUID NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS friendships (id UUID PRIMARY KEY, user_id UUID NOT NULL, friend_email TEXT NOT NULL, friend_name TEXT NOT NULL, friend_handle TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending')",
@@ -1112,6 +1134,48 @@ async fn join_by_invite(
     Ok(Json(row))
 }
 
+async fn transfer_ownership(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<TransferOwnerRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let (actor, _) = authenticate(&state, &headers).await?;
+    sqlx::query("UPDATE communities SET owner_id = $1 WHERE id = $2")
+        .bind(input.new_owner_id)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(internal_error)?;
+    record_audit(
+        &state.db,
+        id,
+        &actor.username,
+        "community.transfer_owner",
+        &input.new_owner_id.to_string(),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn assign_member_roles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((community_id, user_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<AssignRolesRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let (actor, _) = authenticate(&state, &headers).await?;
+    sqlx::query("UPDATE community_members SET role_ids_json = $1 WHERE community_id = $2 AND user_id = $3")
+        .bind(input.role_ids_json.trim())
+        .bind(community_id)
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(internal_error)?;
+    record_audit(&state.db, community_id, &actor.username, "member.roles", &user_id.to_string()).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_members(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -1379,7 +1443,7 @@ async fn list_messages(
     Path(channel_id): Path<Uuid>,
 ) -> Result<Json<Vec<MessageRow>>, (StatusCode, String)> {
     let rows = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE channel_id = $1 AND deleted = FALSE ORDER BY created_at ASC LIMIT 200",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE channel_id = $1 AND deleted = FALSE ORDER BY created_at ASC LIMIT 200",
     )
     .bind(channel_id)
     .fetch_all(&state.db)
@@ -1460,7 +1524,7 @@ async fn create_message(
         .map_err(internal_error)?;
 
     let msg = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE id = $1",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
     )
     .bind(msg_id)
     .fetch_one(&state.db)
@@ -1485,7 +1549,7 @@ async fn edit_message(
         .await
         .map_err(internal_error)?;
     let msg = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE id = $1",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&state.db)
@@ -1536,7 +1600,7 @@ async fn react_message(
         .await
         .map_err(internal_error)?;
     let msg = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE id = $1",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&state.db)
@@ -1558,7 +1622,7 @@ async fn pin_message(
         .await
         .map_err(internal_error)?;
     let msg = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE id = $1",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&state.db)
@@ -1596,7 +1660,61 @@ async fn vote_poll(
         .await
         .map_err(internal_error)?;
     let msg = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE id = $1",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(internal_error)?;
+    let _ = state.events.send(Event::MessageUpdated(msg.clone()));
+    Ok(Json(msg))
+}
+
+async fn send_typing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Uuid>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let (user, _) = authenticate(&state, &headers).await?;
+    let _ = state.events.send(Event::TypingStarted {
+        channel_id,
+        username: user.display_name,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_thread_reply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ThreadReplyRequest>,
+) -> Result<Json<MessageRow>, (StatusCode, String)> {
+    let (user, _) = authenticate(&state, &headers).await?;
+    let body = input.body.trim();
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Thread reply cannot be empty".into()));
+    }
+    let raw: String = sqlx::query_scalar("SELECT thread_replies_json FROM messages WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(internal_error)?;
+    let mut replies: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
+    replies.push(serde_json::json!({
+        "id": Uuid::new_v4().to_string(),
+        "author": user.display_name,
+        "author_handle": format!("@{}", user.username),
+        "time": chrono_now(),
+        "body": body,
+    }));
+    sqlx::query("UPDATE messages SET thread_replies_json = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&replies).unwrap_or_else(|_| "[]".into()))
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(internal_error)?;
+    let msg = sqlx::query_as::<_, MessageRow>(
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&state.db)
@@ -1612,7 +1730,7 @@ async fn search_messages(
 ) -> Result<Json<Vec<MessageRow>>, (StatusCode, String)> {
     let pattern = format!("%{}%", query.q.trim());
     let rows = sqlx::query_as::<_, MessageRow>(
-        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, created_at FROM messages WHERE deleted = FALSE AND (body ILIKE $1 OR author ILIKE $1) ORDER BY created_at DESC LIMIT 50",
+        "SELECT id, channel_id, community_id, author_id, author, author_handle, body, reply_to_id, pinned, edited_at, attachments_json, reactions_json, poll_json, thread_replies_json, created_at FROM messages WHERE deleted = FALSE AND (body ILIKE $1 OR author ILIKE $1) ORDER BY created_at DESC LIMIT 50",
     )
     .bind(pattern)
     .fetch_all(&state.db)

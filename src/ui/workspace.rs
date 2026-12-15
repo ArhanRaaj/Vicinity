@@ -1,4 +1,5 @@
-use crate::ui::components::{card, danger_btn, primary_btn, secondary_btn, svg_icon};
+use crate::ui::api;
+use crate::ui::components::{card, danger_btn, divider, primary_btn, secondary_btn, svg_icon};
 use crate::ui::models::{
     Channel, ChannelKind, CommunitySettingsTab, DmThread, FriendsFilter, PresenceStatus,
     RichMessage, WorkspaceModal,
@@ -43,6 +44,18 @@ impl AuthView {
             .filter(|c| c.kind == ChannelKind::Voice)
             .cloned()
             .collect();
+
+        let mut text_categories: Vec<(String, Vec<Channel>)> = Vec::new();
+        for ch in &text_channels {
+            if let Some((_, list)) = text_categories.iter_mut().find(|(cat, _)| cat == &ch.category) {
+                list.push(ch.clone());
+            } else {
+                text_categories.push((ch.category.clone(), vec![ch.clone()]));
+            }
+        }
+        if text_categories.is_empty() {
+            text_categories.push(("TEXT CHANNELS".into(), Vec::new()));
+        }
 
         let active_chan = self
             .channels
@@ -123,104 +136,58 @@ impl AuthView {
                             .child(svg_icon(IconName::Plus, 14., p.sidebar_text)),
                     ),
             )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(p.fs(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(p.sidebar_text_muted))
-                    .child("TEXT CHANNELS"),
-            )
-            .children(text_channels.into_iter().enumerate().map(|(i, ch)| {
-                let active = ch.id == active_chan_id;
-                let ch_click = ch.clone();
-                let ch_edit = ch.clone();
-                let prefix = match ch.kind {
-                    ChannelKind::Announcement => "!",
-                    _ => "#",
-                };
-                div()
-                    .id(("ws-channel", i))
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .when(active, |el| {
-                        el.bg(rgb(p.sidebar_active))
-                            .border_1()
-                            .border_color(rgb(p.sidebar_active_border))
-                    })
-                    .when(!active, |el| el.hover(move |s| s.bg(rgb(p.sidebar_hover))))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.select_channel(ch_click.clone(), window, cx);
-                    }))
-                    .child(
+            .children({
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (ci, (category, chans)) in text_categories.into_iter().enumerate() {
+                    let collapsed = self.collapsed_categories.contains(&category);
+                    let cat_toggle = category.clone();
+                    rows.push(
                         div()
+                            .id(("ws-category", ci))
+                            .w_full()
+                            .mt(px(6.))
+                            .px(px(8.))
+                            .py(px(3.))
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .min_w_0()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xffffff0e)))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if !view.collapsed_categories.remove(&cat_toggle) {
+                                    view.collapsed_categories.insert(cat_toggle.clone());
+                                }
+                                view.persist_workspace();
+                                cx.notify();
+                            }))
                             .child(
                                 div()
-                                    .text_size(p.fs(13.5))
+                                    .text_size(p.fs(9.5))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(if active { p.accent_secondary } else { p.sidebar_text_muted }))
-                                    .child(prefix),
+                                    .text_color(rgb(p.sidebar_text_muted))
+                                    .child(format!(
+                                        "{}  {}",
+                                        if collapsed { "▸" } else { "▾" },
+                                        category.to_uppercase()
+                                    )),
                             )
-                            .child(
-                                div()
-                                    .text_size(p.fs(13.))
-                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                    .text_color(rgb(if active { p.sidebar_text } else { p.sidebar_text_muted }))
-                                    .truncate()
-                                    .child(ch.name.clone()),
-                            )
-                            .when(ch.is_private, |el| el.child(svg_icon(IconName::Lock, 11., p.sidebar_text_muted))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .when(ch.unread_count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded_full()
-                                        .bg(rgb(p.accent_primary))
-                                        .text_size(p.fs(10.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(0xffffff))
-                                        .child(ch.unread_count.to_string()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(("edit-chan-icon", i))
-                                    .p(px(2.))
-                                    .rounded(px(4.))
-                                    .hover(|s| s.bg(rgba(0xffffff18)))
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.new_channel_name.update(cx, |s, cx| s.set_value(ch_edit.name.clone(), window, cx));
-                                        view.new_channel_topic.update(cx, |s, cx| s.set_value(ch_edit.topic.clone(), window, cx));
-                                        view.new_channel_kind = ch_edit.kind;
-                                        view.new_channel_slow_mode = ch_edit.slow_mode_secs;
-                                        view.new_channel_private = ch_edit.is_private;
-                                        view.new_channel_nsfw = ch_edit.is_nsfw;
-                                        view.active_modal = WorkspaceModal::EditChannel(ch_edit.id.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(svg_icon(IconName::SlidersHorizontal, 11., p.sidebar_text_muted)),
-                            ),
-                    )
-            }))
+                            .into_any_element(),
+                    );
+                    if !collapsed {
+                        for (chi, ch) in chans.iter().enumerate() {
+                            let active = ch.id == active_chan_id;
+                            rows.push(self.sidebar_channel_row(
+                                ch,
+                                ci * 32 + chi,
+                                active,
+                                p,
+                                cx,
+                            ));
+                        }
+                    }
+                }
+                rows
+            })
             .child(
                 div()
                     .mt(px(12.))
@@ -373,6 +340,276 @@ impl AuthView {
             .into_any_element()
     }
 
+    fn server_menu(&self, invite_code: &str, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let code = invite_code.to_owned();
+        let cid_mark = self.active_community_id.clone();
+        let cid_leave = self.active_community_id.clone();
+        let cid_settings = self.active_community_id.clone();
+        let comm = self
+            .communities
+            .iter()
+            .find(|c| c.id == self.active_community_id)
+            .cloned();
+
+        div()
+            .id("server-menu")
+            .absolute()
+            .right(px(24.))
+            .top(px(42.))
+            .w(px(214.))
+            .p(px(6.))
+            .rounded(px(9.))
+            .bg(rgb(p.card_bg))
+            .border_1()
+            .border_color(rgb(p.card_border))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(server_menu_row(
+                "menu-invite",
+                "Invite People",
+                false,
+                p,
+                cx.listener(move |view, _, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.clone()));
+                    view.server_dropdown_open = false;
+                    view.set_message(
+                        format!("Invite code {code} copied to clipboard."),
+                        false,
+                        cx,
+                    );
+                    cx.notify();
+                }),
+            ))
+            .child(server_menu_row(
+                "menu-create-channel",
+                "Create Channel",
+                false,
+                p,
+                cx.listener(|view, _, window, cx| {
+                    view.new_channel_kind = ChannelKind::Text;
+                    view.new_channel_slow_mode = 0;
+                    view.new_channel_private = false;
+                    view.new_channel_nsfw = false;
+                    view.new_channel_name
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    view.active_modal = WorkspaceModal::CreateChannel;
+                    view.server_dropdown_open = false;
+                    cx.notify();
+                }),
+            ))
+            .child(server_menu_row(
+                "menu-server-settings",
+                "Server Settings",
+                false,
+                p,
+                cx.listener(move |view, _, window, cx| {
+                    if let Some(comm) = view
+                        .communities
+                        .iter()
+                        .find(|c| c.id == cid_settings)
+                        .cloned()
+                    {
+                        view.comm_edit_name
+                            .update(cx, |s, cx| s.set_value(comm.name, window, cx));
+                        view.comm_edit_desc
+                            .update(cx, |s, cx| s.set_value(comm.description, window, cx));
+                        view.comm_blocked_words.update(cx, |s, cx| {
+                            s.set_value(comm.blocked_words, window, cx)
+                        });
+                    }
+                    view.active_modal =
+                        WorkspaceModal::CommunitySettings(CommunitySettingsTab::Overview);
+                    view.server_dropdown_open = false;
+                    cx.notify();
+                }),
+            ))
+            .child(server_menu_row(
+                "menu-mark-read",
+                "Mark All Read",
+                false,
+                p,
+                cx.listener(move |view, _, _, cx| {
+                    for ch in view
+                        .channels
+                        .iter_mut()
+                        .filter(|c| c.community_id == cid_mark)
+                    {
+                        ch.unread_count = 0;
+                        ch.mention_count = 0;
+                    }
+                    for n in &mut view.notifications_inbox {
+                        n.read = true;
+                    }
+                    view.server_dropdown_open = false;
+                    view.persist_workspace();
+                    view.set_message("All messages marked as read.", false, cx);
+                    cx.notify();
+                }),
+            ))
+            .child(divider(p))
+            .child(server_menu_row(
+                "menu-leave-server",
+                "Leave Server",
+                true,
+                p,
+                cx.listener(move |view, _, _, cx| {
+                    view.leave_community_action(cid_leave.clone(), cx);
+                }),
+            ))
+            .when_some(comm, |el, comm| {
+                el.child(server_menu_row(
+                    "menu-delete-server",
+                    "Delete Server",
+                    true,
+                    p,
+                    cx.listener(move |view, _, _, cx| {
+                        if view
+                            .user
+                            .as_ref()
+                            .is_some_and(|u| u.id == comm.owner_id)
+                        {
+                            view.delete_community_action(comm.id.clone(), cx);
+                        } else {
+                            view.set_message("Only the owner can delete this server.", true, cx);
+                            view.server_dropdown_open = false;
+                            cx.notify();
+                        }
+                    }),
+                ))
+            })
+    }
+
+    fn sidebar_channel_row(
+        &self,
+        ch: &Channel,
+        idx: usize,
+        active: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ch_click = ch.clone();
+        let ch_edit = ch.clone();
+        let prefix = match ch.kind {
+            ChannelKind::Announcement => "!",
+            _ => "#",
+        };
+        div()
+            .id(("ws-channel", idx))
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .when(active, |el| {
+                el.bg(rgb(p.sidebar_active))
+                    .border_1()
+                    .border_color(rgb(p.sidebar_active_border))
+            })
+            .when(!active, |el| el.hover(move |s| s.bg(rgb(p.sidebar_hover))))
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.select_channel(ch_click.clone(), window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(p.fs(13.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if active {
+                                p.accent_secondary
+                            } else {
+                                p.sidebar_text_muted
+                            }))
+                            .child(prefix),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.fs(13.))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if active {
+                                p.sidebar_text
+                            } else {
+                                p.sidebar_text_muted
+                            }))
+                            .truncate()
+                            .child(ch.name.clone()),
+                    )
+                    .when(ch.is_private, |el| {
+                        el.child(svg_icon(IconName::Lock, 11., p.sidebar_text_muted))
+                    })
+                    .when(ch.is_nsfw, |el| {
+                        el.child(
+                            div()
+                                .px(px(4.))
+                                .rounded(px(3.))
+                                .bg(rgb(0x422134))
+                                .text_size(p.fs(8.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.status_red))
+                                .child("18+"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(ch.unread_count > 0, |el| {
+                        el.child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(rgb(p.accent_primary))
+                                .text_size(p.fs(10.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xffffff))
+                                .child(ch.unread_count.to_string()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("edit-chan-icon", idx))
+                            .p(px(2.))
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(rgba(0xffffff18)))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.new_channel_name
+                                    .update(cx, |s, cx| s.set_value(ch_edit.name.clone(), window, cx));
+                                view.new_channel_topic.update(cx, |s, cx| {
+                                    s.set_value(ch_edit.topic.clone(), window, cx)
+                                });
+                                view.new_channel_kind = ch_edit.kind;
+                                view.new_channel_slow_mode = ch_edit.slow_mode_secs;
+                                view.new_channel_private = ch_edit.is_private;
+                                view.new_channel_nsfw = ch_edit.is_nsfw;
+                                view.active_modal = WorkspaceModal::EditChannel(ch_edit.id.clone());
+                                cx.notify();
+                            }))
+                            .child(svg_icon(
+                                IconName::SlidersHorizontal,
+                                11.,
+                                p.sidebar_text_muted,
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_text_channel(
         &mut self,
         active_chan: Option<&Channel>,
@@ -384,6 +621,93 @@ impl AuthView {
         let topic = active_chan.map(|c| c.topic.clone()).unwrap_or_default();
         let is_nsfw = active_chan.is_some_and(|c| c.is_nsfw);
         let slow_mode = active_chan.map(|c| c.slow_mode_secs).unwrap_or(0);
+
+        if is_nsfw && !self.nsfw_acknowledged.contains(active_chan_id) {
+            let chan_gate = active_chan_id.to_owned();
+            let chan_name = active_chan_name.to_owned();
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(24.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(rgb(p.divider))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(p.fs(17.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.accent_secondary))
+                                .child("#"),
+                        )
+                        .child(
+                            div()
+                                .text_size(p.fs(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.text_primary))
+                                .child(chan_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(rgb(0x422134))
+                                .text_size(p.fs(10.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.status_red))
+                                .child("18+"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(px(24.))
+                        .child(
+                            card(p)
+                                .w(px(430.))
+                                .items_center()
+                                .child(svg_icon(IconName::ShieldAlert, 34., p.status_red))
+                                .child(
+                                    div()
+                                        .mt(px(4.))
+                                        .text_size(p.fs(17.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(p.text_primary))
+                                        .child("Age-restricted channel"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.fs(12.5))
+                                        .text_color(rgb(p.text_secondary))
+                                        .child(format!(
+                                            "#{chan_name} may contain mature content. Confirm you are 18 or older to view it."
+                                        )),
+                                )
+                                .child(primary_btn(
+                                    "nsfw-ack-btn",
+                                    "I'm 18 or older — Enter Channel",
+                                    false,
+                                    p,
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.nsfw_acknowledged.insert(chan_gate.clone());
+                                        view.persist_workspace();
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+                .into_any_element();
+        }
         let email = self
             .user
             .as_ref()
@@ -435,6 +759,64 @@ impl AuthView {
 
         let is_chan_muted = self.muted_channels.contains(active_chan_id);
         let chan_id_mute = active_chan_id.to_owned();
+        let chan_id_typing = active_chan_id.to_owned();
+        let chat_text = self.chat_input.read(cx).value().to_owned();
+        let mut composer_hints: Vec<String> = Vec::new();
+        if chat_text.starts_with('/') && !chat_text.contains(' ') {
+            for cmd in [
+                "/poll question | option A | option B",
+                "/shrug",
+                "/tableflip",
+                "/me action",
+                "/nick name",
+                "/topic text",
+                "/help",
+            ] {
+                if cmd.starts_with(chat_text.as_str()) {
+                    composer_hints.push(cmd.to_owned());
+                }
+            }
+        } else if let Some(token) = chat_text.split_whitespace().last() {
+            if let Some(q) = token.strip_prefix('@') {
+                let q = q.to_lowercase();
+                let mut names: Vec<String> = self
+                    .communities
+                    .iter()
+                    .find(|c| c.id == self.active_community_id)
+                    .map(|c| {
+                        c.members
+                            .iter()
+                            .map(|m| m.display_name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for msg in &self.rich_messages {
+                    if msg.channel_id == active_chan_id && !names.contains(&msg.author) {
+                        names.push(msg.author.clone());
+                    }
+                }
+                for name in names {
+                    if q.is_empty() || name.to_lowercase().contains(&q) {
+                        composer_hints.push(format!("@{name}"));
+                        if composer_hints.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let typing_line = self
+            .typing_users
+            .get(active_chan_id)
+            .filter(|(_, ts)| crate::now_secs_u64().saturating_sub(*ts) < 6)
+            .map(|(name, _)| format!("{name} is typing…"));
+        let invite_code = self
+            .communities
+            .iter()
+            .find(|c| c.id == self.active_community_id)
+            .map(|c| c.invite_code.clone())
+            .unwrap_or_else(|| "VIC-VICTUS".into());
+        let invite_code_btn = invite_code.clone();
 
         div()
             .size_full()
@@ -450,6 +832,7 @@ impl AuthView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .relative()
                     .child(
                         div()
                             .flex()
@@ -531,6 +914,46 @@ impl AuthView {
                                     cx.notify();
                                 }),
                             ))
+                            .child(secondary_btn(
+                                "invite-people-btn",
+                                "Invite",
+                                p,
+                                cx.listener(move |view, _, _, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                        invite_code_btn.clone(),
+                                    ));
+                                    view.set_message(
+                                        format!(
+                                            "Invite code {} copied to clipboard.",
+                                            invite_code_btn
+                                        ),
+                                        false,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .id("server-menu-toggle")
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgba(0xffffff18)))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.server_dropdown_open = !view.server_dropdown_open;
+                                        cx.notify();
+                                    }))
+                                    .child(svg_icon(
+                                        IconName::ChevronDown,
+                                        14.,
+                                        p.text_muted,
+                                    )),
+                            )
                             .child(
                                 div()
                                     .px(px(10.))
@@ -543,7 +966,10 @@ impl AuthView {
                                     .text_color(rgb(if self.ws_connected { p.status_green } else { p.status_amber }))
                                     .child(if self.ws_connected { "Live WS" } else { "Local Sync" }),
                             ),
-                    ),
+                    )
+                    .when(self.server_dropdown_open, |el| {
+                        el.child(self.server_menu(&invite_code, p, cx))
+                    }),
             )
             .when(!self.message.is_empty(), |el| {
                 el.child(
@@ -714,6 +1140,55 @@ impl AuthView {
                         })),
                 )
             })
+            .when_some(typing_line, |el, line| {
+                el.child(
+                    div()
+                        .px(px(26.))
+                        .pb(px(2.))
+                        .text_size(p.fs(10.5))
+                        .text_color(rgb(p.accent_secondary))
+                        .child(line),
+                )
+            })
+            .when(!composer_hints.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px(px(24.))
+                        .pt(px(6.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(composer_hints.into_iter().enumerate().map(|(hi, hint)| {
+                            let hint_click = hint.clone();
+                            div()
+                                .id(("composer-hint", hi))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .bg(rgb(p.input_bg))
+                                .border_1()
+                                .border_color(rgb(p.card_border))
+                                .text_size(p.fs(10.5))
+                                .text_color(rgb(p.text_secondary))
+                                .cursor_pointer()
+                                .hover(move |s| s.border_color(rgb(p.accent_secondary)))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    let current = view.chat_input.read(cx).value().to_owned();
+                                    let next = if hint_click.starts_with('/') {
+                                        hint_click.clone()
+                                    } else if let Some(at) = current.rfind('@') {
+                                        format!("{}{} ", &current[..at], hint_click)
+                                    } else {
+                                        format!("{current} {hint_click} ")
+                                    };
+                                    view.chat_input
+                                        .update(cx, |s, cx| s.set_value(next, window, cx));
+                                    cx.notify();
+                                }))
+                                .child(hint)
+                        })),
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -721,6 +1196,21 @@ impl AuthView {
                     .py(px(14.))
                     .border_t_1()
                     .border_color(rgb(p.divider))
+                    .on_key_down(cx.listener(move |view, _: &KeyDownEvent, _, cx| {
+                        let now = crate::now_secs_u64();
+                        if now.saturating_sub(view.last_typing_sent_at) >= 3 {
+                            view.last_typing_sent_at = now;
+                            let token = view.session_token.clone().unwrap_or_default();
+                            let chan = chan_id_typing.clone();
+                            cx.spawn(async move |_, cx| {
+                                cx.background_spawn(async move {
+                                    api::api_send_typing(&token, &chan)
+                                })
+                                .await;
+                            })
+                            .detach();
+                        }
+                    }))
                     .child(
                         div()
                             .w_full()
@@ -790,6 +1280,11 @@ impl AuthView {
         let rep_target = format!("{} ({})", msg.author, msg.id);
         let msg_id_for_poll = msg.id.clone();
         let show_emoji_picker = self.emoji_picker_for_msg.as_deref() == Some(msg.id.as_str());
+        let author_click = msg.author.clone();
+        let copy_link = format!(
+            "{}/channels/{}/messages/{}",
+            crate::ui::API_BASE_URL, msg.channel_id, msg.id
+        );
 
         let has_code_block = msg.body.contains("```");
         let extracted_link = msg
@@ -842,9 +1337,19 @@ impl AuthView {
                                             .gap(px(8.))
                                             .child(
                                                 div()
+                                                    .id(("msg-author", idx))
                                                     .text_size(p.fs(13.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(p.text_primary))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.underline())
+                                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                                        view.active_modal =
+                                                            WorkspaceModal::MemberProfile(
+                                                                author_click.clone(),
+                                                            );
+                                                        cx.notify();
+                                                    }))
                                                     .child(msg.author.clone()),
                                             )
                                             .child(
@@ -895,6 +1400,7 @@ impl AuthView {
                                                 (if msg.pinned { "Unpin" } else { "Pin" }, "msg-pin"),
                                                 (if msg.saved { "Saved" } else { "Save" }, "msg-save"),
                                                 ("Edit", "msg-edit"),
+                                                ("Copy", "msg-copy"),
                                                 ("Report", "msg-report"),
                                                 ("Del", "msg-del"),
                                             ].into_iter().enumerate().map(|(bi, (label, kind))| {
@@ -907,6 +1413,7 @@ impl AuthView {
                                                 let edit_body = edit_body_initial.clone();
                                                 let mid_del = mid_del.clone();
                                                 let rep_target = rep_target.clone();
+                                                let copy_link = copy_link.clone();
                                                 div()
                                                     .id((kind, idx * 16 + bi))
                                                     .px(px(6.))
@@ -946,6 +1453,10 @@ impl AuthView {
                                                             "msg-report" => {
                                                                 view.active_modal = WorkspaceModal::ReportModal(rep_target.clone());
                                                             }
+                                                            "msg-copy" => {
+                                                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_link.clone()));
+                                                                view.set_message("Message link copied to clipboard.", false, cx);
+                                                            }
                                                             "msg-del" => {
                                                                 view.delete_message_action(mid_del.clone(), cx);
                                                                 return;
@@ -964,9 +1475,7 @@ impl AuthView {
                                         .p(px(if has_code_block { 10. } else { 0. }))
                                         .rounded(px(if has_code_block { 7. } else { 0. }))
                                         .when(has_code_block, |b| b.bg(rgb(p.input_bg)).border_1().border_color(rgb(p.input_border)))
-                                        .text_size(p.fs(12.5))
-                                        .text_color(rgb(p.text_secondary))
-                                        .child(msg.body.clone()),
+                                        .child(render_markdown_body(&msg.body, p)),
                                 )
                             })
                             .when_some(extracted_link, |el, url| {
@@ -1851,4 +2360,186 @@ impl AuthView {
             }))
             .into_any_element()
     }
+}
+
+fn server_menu_row(
+    id: &'static str,
+    label: &'static str,
+    danger: bool,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .px(px(9.))
+        .py(px(7.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(if danger { 0x422134 } else { p.sidebar_hover })))
+        .text_size(p.fs(12.))
+        .text_color(rgb(if danger { p.status_red } else { p.text_primary }))
+        .on_click(on_click)
+        .child(label)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MdKind {
+    Plain,
+    Bold,
+    Italic,
+    Code,
+    Mention,
+    Channel,
+    Link,
+}
+
+fn markdown_runs(body: &str) -> Vec<(String, MdKind)> {
+    let mut runs: Vec<(String, MdKind)> = Vec::new();
+    let mut plain = String::new();
+    let mut rest = body;
+
+    fn flush(plain: &mut String, runs: &mut Vec<(String, MdKind)>) {
+        if !plain.is_empty() {
+            runs.push((std::mem::take(plain), MdKind::Plain));
+        }
+    }
+
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with("```") {
+            if let Some(end) = rest[3..].find("```") {
+                flush(&mut plain, &mut runs);
+                runs.push((
+                    rest[3..3 + end].trim_matches('\n').to_owned(),
+                    MdKind::Code,
+                ));
+                rest = &rest[3 + end + 3..];
+                continue;
+            }
+        }
+        if rest.starts_with("**") {
+            if let Some(end) = rest[2..].find("**") {
+                flush(&mut plain, &mut runs);
+                runs.push((rest[2..2 + end].to_owned(), MdKind::Bold));
+                rest = &rest[2 + end + 2..];
+                continue;
+            }
+        }
+        if rest.starts_with('*') {
+            if let Some(end) = rest[1..].find('*') {
+                if end > 0 {
+                    flush(&mut plain, &mut runs);
+                    runs.push((rest[1..1 + end].to_owned(), MdKind::Italic));
+                    rest = &rest[1 + end + 1..];
+                    continue;
+                }
+            }
+        }
+        if rest.starts_with('`') {
+            if let Some(end) = rest[1..].find('`') {
+                if end > 0 {
+                    flush(&mut plain, &mut runs);
+                    runs.push((rest[1..1 + end].to_owned(), MdKind::Code));
+                    rest = &rest[1 + end + 1..];
+                    continue;
+                }
+            }
+        }
+        if ch == '@'
+            || (ch == '#'
+                && rest[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric()))
+        {
+            let is_mention = ch == '@';
+            let mut len = ch.len_utf8();
+            for c in rest[len..].chars() {
+                if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                    len += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if len > ch.len_utf8() {
+                flush(&mut plain, &mut runs);
+                runs.push((
+                    rest[..len].to_owned(),
+                    if is_mention {
+                        MdKind::Mention
+                    } else {
+                        MdKind::Channel
+                    },
+                ));
+                rest = &rest[len..];
+                continue;
+            }
+        }
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            flush(&mut plain, &mut runs);
+            runs.push((rest[..end].to_owned(), MdKind::Link));
+            rest = &rest[end..];
+            continue;
+        }
+        plain.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    flush(&mut plain, &mut runs);
+    if runs.is_empty() {
+        runs.push((String::new(), MdKind::Plain));
+    }
+    runs
+}
+
+fn render_markdown_body(body: &str, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.))
+        .children(markdown_runs(body).into_iter().map(|(text, kind)| {
+            let base = div().text_size(p.fs(12.5));
+            match kind {
+                MdKind::Plain => base
+                    .text_color(rgb(p.text_secondary))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Bold => base
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(p.text_primary))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Italic => base
+                    .italic()
+                    .text_color(rgb(p.text_secondary))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Code => base
+                    .px(px(4.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(rgb(p.input_bg))
+                    .text_color(rgb(0x22d3ee))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Mention => base
+                    .px(px(3.))
+                    .rounded(px(3.))
+                    .bg(rgb(p.sidebar_active))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent_secondary))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Channel => base
+                    .text_color(rgb(0x22d3ee))
+                    .child(text)
+                    .into_any_element(),
+                MdKind::Link => base
+                    .text_color(rgb(0x22d3ee))
+                    .underline()
+                    .child(text)
+                    .into_any_element(),
+            }
+        }))
 }

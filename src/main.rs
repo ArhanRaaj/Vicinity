@@ -9,9 +9,10 @@ use crate::ui::api::{
 };
 use crate::ui::mic::{MicMonitor, WAVEFORM_BARS};
 use crate::ui::models::{
-    AttachmentItem, AuditEntry, Channel, ChannelKind, Community, DmMessage, DmThread, Friend,
-    FriendsFilter, LocalWorkspaceCache, ModReport, NotificationItem, Poll, PollOption,
-    PresenceStatus, Reaction, RichMessage, Role, ThreadReply, VoiceParticipant, WorkspaceModal,
+    AttachmentItem, AuditEntry, Channel, ChannelKind, Community, CommunityMember, DmMessage,
+    DmThread, Friend, FriendsFilter, LocalWorkspaceCache, ModReport, NotificationItem, Poll,
+    PollOption, PresenceStatus, Reaction, RichMessage, RightPanelMode, Role, ServerTemplate,
+    ThreadReply, VoiceParticipant, WorkspaceModal,
 };
 use crate::ui::theme::ThemePreference;
 use crate::ui::{
@@ -259,9 +260,10 @@ impl AuthView {
             .find(|c| c.id == active_chan_id)
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "general".into());
+        let collapsed_categories = ws_cache.collapsed_categories.clone();
+        let nsfw_acknowledged = ws_cache.nsfw_acknowledged.clone();
 
-        let ws_rx = spawn_ws_listener();
-        let ws_task = cx.spawn(async move |this, cx| {
+        let ws_rx = spawn_ws_listener();        let ws_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(120))
@@ -426,6 +428,13 @@ impl AuthView {
             notifications_inbox: ws_cache.notifications,
             muted_communities: ws_cache.muted_communities,
             muted_channels: ws_cache.muted_channels,
+            collapsed_categories,
+            nsfw_acknowledged,
+            right_panel_mode: RightPanelMode::MemberList,
+            typing_users: HashMap::new(),
+            server_dropdown_open: false,
+            comm_template: ServerTemplate::Custom,
+            last_typing_sent_at: 0,
             pending_attachments: Vec::new(),
             attachment_preview_cache: HashMap::new(),
             active_modal: WorkspaceModal::None,
@@ -914,6 +923,8 @@ impl AuthView {
             notifications: self.notifications_inbox.clone(),
             muted_communities: self.muted_communities.clone(),
             muted_channels: self.muted_channels.clone(),
+            collapsed_categories: self.collapsed_categories.clone(),
+            nsfw_acknowledged: self.nsfw_acknowledged.clone(),
             last_community_id: self.active_community_id.clone(),
             last_channel_id: self.active_channel_id.clone(),
         };
@@ -971,6 +982,10 @@ impl AuthView {
                         m.presence = PresenceStatus::from_api(&presence);
                     }
                 }
+            }
+            WsInboundEvent::TypingStarted { channel_id, username } => {
+                self.typing_users
+                    .insert(channel_id, (username, now_secs_u64()));
             }
         }
     }
@@ -1234,54 +1249,155 @@ impl AuthView {
             self.set_message("Community name cannot be empty.", true, cx);
             return;
         }
-        let cid = format!("comm-{}", now_secs_u64());
+        let stamp = now_secs_u64();
+        let cid = format!("comm-{stamp}");
+        let template = self.comm_template;
+
+        let role_specs: Vec<(&'static str, u32, bool, bool)> = match template {
+            ServerTemplate::Custom | ServerTemplate::Friends => vec![
+                ("Host", 0xfacc15, true, true),
+                ("Regular", 0xa855f7, false, false),
+            ],
+            ServerTemplate::Gaming => vec![
+                ("Captain", 0xf59e0b, true, true),
+                ("Squad Leader", 0x38bdf8, false, true),
+                ("Member", 0xa855f7, false, false),
+            ],
+            ServerTemplate::Engineering => vec![
+                ("Lead", 0x38bdf8, true, true),
+                ("Maintainer", 0x3fd8a2, false, true),
+                ("Engineer", 0xa855f7, false, false),
+            ],
+            ServerTemplate::Study => vec![
+                ("Tutor", 0x3fd8a2, true, true),
+                ("Study Lead", 0xf4b64c, false, true),
+                ("Student", 0xa855f7, false, false),
+            ],
+        };
+
+        let channel_specs: Vec<(&'static str, ChannelKind, &'static str)> = match template {
+            ServerTemplate::Custom => vec![
+                ("general", ChannelKind::Text, "The town square — say hello."),
+                ("announcements", ChannelKind::Announcement, "Community news and milestones"),
+                ("Lounge", ChannelKind::Voice, "Casual voice hangout"),
+            ],
+            ServerTemplate::Gaming => vec![
+                ("welcome", ChannelKind::Announcement, "Rules, roles, and match schedules"),
+                ("general", ChannelKind::Text, "Party up and talk games"),
+                ("lfg", ChannelKind::Text, "Looking for group — post your rank and region"),
+                ("clips", ChannelKind::Text, "Share your best plays and highlights"),
+                ("Party Voice", ChannelKind::Voice, "Squad voice for casual games"),
+                ("Ranked Grind", ChannelKind::Voice, "Competitive comms and scrims"),
+            ],
+            ServerTemplate::Engineering => vec![
+                ("standup", ChannelKind::Announcement, "Daily async standup and release notes"),
+                ("general", ChannelKind::Text, "Team-wide engineering chat"),
+                ("code-review", ChannelKind::Text, "Pull requests, RFCs, and design critique"),
+                ("incidents", ChannelKind::Text, "Live incident coordination"),
+                ("Pairing Room", ChannelKind::Voice, "Mob programming and live debugging"),
+                ("War Room", ChannelKind::Voice, "On-call incident bridge"),
+            ],
+            ServerTemplate::Study => vec![
+                ("welcome", ChannelKind::Announcement, "Syllabus, session times, and goals"),
+                ("general", ChannelKind::Text, "Study chat and accountability check-ins"),
+                ("resources", ChannelKind::Text, "Notes, past papers, and helpful links"),
+                ("homework-help", ChannelKind::Text, "Ask questions and help each other"),
+                ("Study Hall", ChannelKind::Voice, "Quiet co-working and focus sessions"),
+            ],
+            ServerTemplate::Friends => vec![
+                ("welcome", ChannelKind::Announcement, "Welcome to the hangout"),
+                ("general", ChannelKind::Text, "Daily chat with the crew"),
+                ("memes", ChannelKind::Text, "Only the finest internet artefacts"),
+                ("plans", ChannelKind::Text, "Movie nights, dinners, and trips"),
+                ("Hangout", ChannelKind::Voice, "Always-on lounge"),
+            ],
+        };
+
+        let mut roles = Vec::new();
+        for (i, (role_name, color, admin, moderate)) in role_specs.into_iter().enumerate() {
+            roles.push(Role {
+                id: format!("role-{cid}-{i}"),
+                community_id: cid.clone(),
+                name: role_name.into(),
+                color,
+                position: i as i32,
+                administrator: admin,
+                manage_channels: admin,
+                moderate_members: moderate,
+                send_messages: true,
+            });
+        }
+
+        let owner_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        let mut members = Vec::new();
+        if let Some(user) = self.user.as_ref() {
+            members.push(CommunityMember {
+                user_id: user.id.clone(),
+                display_name: self.current_display_name(cx),
+                username: self.current_username(cx),
+                presence: PresenceStatus::from_api(&user.presence),
+                role_ids: vec![roles
+                    .first()
+                    .map(|r| r.id.clone())
+                    .unwrap_or_default()],
+                timed_out_until: 0,
+                banned: false,
+            });
+        }
+
         let comm = Community {
             id: cid.clone(),
             name: name.clone(),
             description: if desc.is_empty() {
-                "Community space powered by Vicinity.".into()
+                template.description().into()
             } else {
                 desc.clone()
             },
-            icon_color: 0x8b5cf6,
-            banner_color: 0xd946ef,
-            owner_id: self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default(),
+            icon_color: template.accent(),
+            banner_color: template.accent(),
+            owner_id,
             verification_level: "low".into(),
             blocked_words: String::new(),
             block_links: false,
-            invite_code: format!("VIC-{}", (now_secs_u64() % 9000) + 1000),
+            invite_code: format!("VIC-{}", (stamp % 9000) + 1000),
             joined: true,
-            roles: vec![Role {
-                id: format!("role-{cid}"),
-                community_id: cid.clone(),
-                name: "Admin".into(),
-                color: 0xfacc15,
-                position: 0,
-                administrator: true,
-                manage_channels: true,
-                moderate_members: true,
-                send_messages: true,
-            }],
-            members: vec![],
-        };
-        let default_ch = Channel {
-            id: format!("ch-{}-gen", now_secs_u64()),
-            community_id: cid.clone(),
-            name: "general".into(),
-            category: "TEXT CHANNELS".into(),
-            kind: ChannelKind::Text,
-            topic: format!("Welcome to {name}"),
-            slow_mode_secs: 0,
-            is_private: false,
-            is_nsfw: false,
-            position: 0,
-            unread_count: 0,
-            mention_count: 0,
+            roles,
+            members,
         };
         self.communities.push(comm);
-        self.channels.push(default_ch.clone());
+
+        let mut text_position = 0i32;
+        let mut voice_position = 0i32;
+        for (i, (chan_name, kind, topic)) in channel_specs.into_iter().enumerate() {
+            let (category, position) = if kind == ChannelKind::Voice {
+                let pos = voice_position;
+                voice_position += 1;
+                ("VOICE CHANNELS", pos)
+            } else {
+                let pos = text_position;
+                text_position += 1;
+                ("TEXT CHANNELS", pos)
+            };
+            self.channels.push(Channel {
+                id: format!("ch-{cid}-{i}"),
+                community_id: cid.clone(),
+                name: chan_name.into(),
+                category: category.into(),
+                kind,
+                topic: topic.into(),
+                slow_mode_secs: 0,
+                is_private: false,
+                is_nsfw: false,
+                position,
+                unread_count: 0,
+                mention_count: 0,
+            });
+        }
+
         self.new_comm_name.update(cx, |s, cx| s.set_value("", window, cx));
         self.new_comm_desc.update(cx, |s, cx| s.set_value("", window, cx));
+        self.active_modal = WorkspaceModal::None;
+        self.record_local_audit("community.create", &name);
         self.select_community(cid.clone(), window, cx);
         let token = self.session_token.clone().unwrap_or_default();
         cx.spawn(async move |_, cx| {
@@ -1375,6 +1491,159 @@ impl AuthView {
             })
             .detach();
         }
+    }
+
+    pub fn leave_community_action(&mut self, cid: String, cx: &mut Context<Self>) {
+        let owner_id = self
+            .communities
+            .iter()
+            .find(|c| c.id == cid)
+            .map(|c| c.owner_id.clone())
+            .unwrap_or_default();
+        let self_id = self.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        if !owner_id.is_empty() && owner_id == self_id {
+            self.set_message(
+                "You own this community. Transfer ownership before leaving.",
+                true,
+                cx,
+            );
+            return;
+        }
+        self.communities.retain(|c| c.id != cid);
+        let chan_ids: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| c.community_id == cid)
+            .map(|c| c.id.clone())
+            .collect();
+        self.channels.retain(|c| c.community_id != cid);
+        self.rich_messages.retain(|m| !chan_ids.contains(&m.channel_id));
+        self.active_community_id = self
+            .communities
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        self.active_channel_id = self
+            .channels
+            .iter()
+            .find(|c| c.community_id == self.active_community_id)
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        self.server_dropdown_open = false;
+        self.record_local_audit("community.leave", &cid);
+        self.persist_workspace();
+        self.set_message("Left the community.", false, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_leave_community(&token, &cid) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn delete_community_action(&mut self, cid: String, cx: &mut Context<Self>) {
+        self.communities.retain(|c| c.id != cid);
+        let chan_ids: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| c.community_id == cid)
+            .map(|c| c.id.clone())
+            .collect();
+        self.channels.retain(|c| c.community_id != cid);
+        self.rich_messages.retain(|m| !chan_ids.contains(&m.channel_id));
+        self.active_community_id = self
+            .communities
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        self.active_channel_id = self
+            .channels
+            .iter()
+            .find(|c| c.community_id == self.active_community_id)
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        self.active_modal = WorkspaceModal::None;
+        self.server_dropdown_open = false;
+        self.record_local_audit("community.delete", &cid);
+        self.persist_workspace();
+        self.set_message("Community deleted permanently.", false, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move { api::api_delete_community(&token, &cid) })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn transfer_ownership_action(&mut self, new_owner_id: String, cx: &mut Context<Self>) {
+        let cid = self.active_community_id.clone();
+        let mut new_owner_name = new_owner_id.clone();
+        if let Some(comm) = self.communities.iter_mut().find(|c| c.id == cid) {
+            comm.owner_id = new_owner_id.clone();
+            if let Some(member) = comm.members.iter().find(|m| m.user_id == new_owner_id) {
+                new_owner_name = member.display_name.clone();
+            }
+        }
+        self.record_local_audit("community.transfer_owner", &new_owner_name);
+        self.persist_workspace();
+        self.set_message(format!("Ownership transferred to {new_owner_name}."), false, cx);
+        let token = self.session_token.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            cx.background_spawn(async move {
+                api::api_transfer_ownership(&token, &cid, &new_owner_id)
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    pub fn move_channel_action(&mut self, channel_id: String, direction: i32, cx: &mut Context<Self>) {
+        let cid = self.active_community_id.clone();
+        let mut list: Vec<Channel> = self
+            .channels
+            .iter()
+            .filter(|c| c.community_id == cid)
+            .cloned()
+            .collect();
+        list.sort_by_key(|c| (c.kind == ChannelKind::Voice, c.position));
+        let Some(idx) = list.iter().position(|c| c.id == channel_id) else {
+            return;
+        };
+        let target = idx as i32 + direction;
+        if target < 0 || target as usize >= list.len() {
+            return;
+        }
+        list.swap(idx, target as usize);
+        for (i, ch) in list.iter().enumerate() {
+            if let Some(local) = self.channels.iter_mut().find(|c| c.id == ch.id) {
+                local.position = i as i32;
+            }
+        }
+        self.persist_workspace();
+        cx.notify();
+    }
+
+    pub fn move_role_action(&mut self, role_id: String, direction: i32, cx: &mut Context<Self>) {
+        let cid = self.active_community_id.clone();
+        if let Some(comm) = self.communities.iter_mut().find(|c| c.id == cid) {
+            let mut roles = comm.roles.clone();
+            roles.sort_by_key(|r| r.position);
+            let Some(idx) = roles.iter().position(|r| r.id == role_id) else {
+                return;
+            };
+            let target = idx as i32 + direction;
+            if target < 0 || target as usize >= roles.len() {
+                return;
+            }
+            roles.swap(idx, target as usize);
+            for (i, role) in roles.iter().enumerate() {
+                if let Some(local) = comm.roles.iter_mut().find(|r| r.id == role.id) {
+                    local.position = i as i32;
+                }
+            }
+        }
+        self.persist_workspace();
+        cx.notify();
     }
 
     pub fn create_role_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1480,9 +1749,104 @@ impl AuthView {
     }
 
     pub fn submit_rich_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.chat_input.read(cx).value().trim().to_owned();
+        let mut body = self.chat_input.read(cx).value().trim().to_owned();
         if body.is_empty() && self.pending_attachments.is_empty() {
             return;
+        }
+        let mut slash_poll: Option<Poll> = None;
+        let mut slash_me: Option<String> = None;
+        if body.starts_with('/') {
+            let mut parts = body.splitn(2, ' ');
+            let cmd = parts.next().unwrap_or("").to_lowercase();
+            let args = parts.next().unwrap_or("").trim().to_owned();
+            match cmd.as_str() {
+                "/help" => {
+                    self.chat_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.set_message(
+                        "Commands: /poll question | option A | option B · /shrug · /tableflip · /me action · /nick name · /topic text · /help",
+                        false,
+                        cx,
+                    );
+                    return;
+                }
+                "/shrug" => {
+                    body = if args.is_empty() {
+                        "¯\\_(ツ)_/¯".into()
+                    } else {
+                        format!("{args} ¯\\_(ツ)_/¯")
+                    };
+                }
+                "/tableflip" => {
+                    body = if args.is_empty() {
+                        "(╯°□°)╯︵ ┻━┻".into()
+                    } else {
+                        format!("{args} (╯°□°)╯︵ ┻━┻")
+                    };
+                }
+                "/me" => {
+                    if args.is_empty() {
+                        self.set_message("Usage: /me <action>", true, cx);
+                        return;
+                    }
+                    slash_me = Some(args);
+                }
+                "/nick" => {
+                    if args.is_empty() {
+                        self.set_message("Usage: /nick <display name>", true, cx);
+                        return;
+                    }
+                    self.display_name
+                        .update(cx, |s, cx| s.set_value(args.clone(), window, cx));
+                    if let Some(user) = self.user.as_mut() {
+                        user.display_name = args.clone();
+                    }
+                    self.chat_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.persist_workspace();
+                    self.set_message(format!("Display name set to {args}."), false, cx);
+                    return;
+                }
+                "/topic" => {
+                    let chan_id = self.active_channel_id.clone();
+                    if let Some(ch) = self.channels.iter_mut().find(|c| c.id == chan_id) {
+                        ch.topic = args.clone();
+                    }
+                    self.chat_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.persist_workspace();
+                    self.set_message("Channel topic updated.", false, cx);
+                    return;
+                }
+                "/poll" => {
+                    let parts: Vec<String> = args
+                        .split('|')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if parts.len() < 3 {
+                        self.set_message(
+                            "Usage: /poll question | option A | option B",
+                            true,
+                            cx,
+                        );
+                        return;
+                    }
+                    slash_poll = Some(Poll {
+                        question: parts[0].clone(),
+                        options: parts[1..]
+                            .iter()
+                            .map(|label| PollOption {
+                                label: label.clone(),
+                                votes: 0,
+                            })
+                            .collect(),
+                        voted_option: None,
+                    });
+                    body = format!("📊 {}", parts[0]);
+                }
+                _ => {}
+            }
         }
         let cid = self.active_community_id.clone();
         let chan_id = self.active_channel_id.clone();
@@ -1517,6 +1881,9 @@ impl AuthView {
 
         let author = self.current_display_name(cx);
         let handle = format!("@{}", self.current_username(cx));
+        if let Some(action) = slash_me.take() {
+            body = format!("*{author} {action}*");
+        }
         let reply_to_id = self.replying_to_message_id.take();
         let reply_preview = reply_to_id.as_ref().and_then(|rid| {
             self.rich_messages
@@ -1540,7 +1907,7 @@ impl AuthView {
             edited_at: String::new(),
             attachments: attachments.clone(),
             reactions: vec![],
-            poll: None,
+            poll: slash_poll,
             thread_replies: vec![],
         };
         if body.contains('@') {
@@ -1842,12 +2209,20 @@ impl AuthView {
                 author,
                 author_handle: handle,
                 time: "Just now".into(),
-                body,
+                body: body.clone(),
             });
         }
         self.thread_reply_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.persist_workspace();
         cx.notify();
+        let token = self.session_token.clone().unwrap_or_default();
+        let mid = msg_id.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = cx
+                .background_spawn(async move { api::api_add_thread_reply(&token, &mid, &body) })
+                .await;
+        })
+        .detach();
     }
 
     pub fn submit_report_action(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {

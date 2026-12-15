@@ -317,6 +317,61 @@ impl CommunitySettingsTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ServerTemplate {
+    Custom,
+    Gaming,
+    Engineering,
+    Study,
+    Friends,
+}
+
+impl ServerTemplate {
+    pub const ALL: [Self; 5] = [
+        Self::Custom,
+        Self::Gaming,
+        Self::Engineering,
+        Self::Study,
+        Self::Friends,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "Create My Own",
+            Self::Gaming => "Gaming Squad",
+            Self::Engineering => "Engineering Team",
+            Self::Study => "Study Group",
+            Self::Friends => "Local Community",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Custom => "Start fresh with just #general and get building.",
+            Self::Gaming => "LFG, clip-share, party voice, and tournament talk.",
+            Self::Engineering => "Standups, code review, incidents, and design critique.",
+            Self::Study => "Focus rooms, resources, exam prep, and accountability.",
+            Self::Friends => "A cozy hangout with lounge voice and daily chat.",
+        }
+    }
+
+    pub fn accent(self) -> u32 {
+        match self {
+            Self::Custom => 0x8b5cf6,
+            Self::Gaming => 0xf59e0b,
+            Self::Engineering => 0x38bdf8,
+            Self::Study => 0x3fd8a2,
+            Self::Friends => 0xf472b6,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RightPanelMode {
+    MemberList,
+    ProfileSummary,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum WorkspaceModal {
     None,
@@ -330,6 +385,7 @@ pub enum WorkspaceModal {
     PinnedAndSaved,
     PresencePicker,
     ReportModal(String),
+    MemberProfile(String),
     ShortcutsHelp,
 }
 
@@ -353,6 +409,10 @@ pub struct LocalWorkspaceCache {
     pub notifications: Vec<NotificationItem>,
     pub muted_communities: HashSet<String>,
     pub muted_channels: HashSet<String>,
+    #[serde(default)]
+    pub collapsed_categories: HashSet<String>,
+    #[serde(default)]
+    pub nsfw_acknowledged: HashSet<String>,
     pub last_community_id: String,
     pub last_channel_id: String,
 }
@@ -680,6 +740,8 @@ impl Default for LocalWorkspaceCache {
             notifications,
             muted_communities: HashSet::new(),
             muted_channels: HashSet::new(),
+            collapsed_categories: HashSet::new(),
+            nsfw_acknowledged: HashSet::new(),
             last_community_id: DEFAULT_COMMUNITY_ID.into(),
             last_channel_id: GENERAL_CHANNEL_ID.into(),
         }
